@@ -1,1 +1,1 @@
--r requirements/runtime.txt
+# No third-party Python runtime packages are required.

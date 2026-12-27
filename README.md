@@ -44,13 +44,15 @@ Here is what it will look like
 
 **Toonami Tools:** Just like a trusty log pose guiding you to the next island on the Grand Line, Toonami Tools helps you navigate through the sea of your anime library. Designed for the most faithful of Toonami crews, this handy tool can generate a custom lineup of anime shows, creating an adventure akin to those golden days of the Toonami programming block. With its graphical user interface, you can effortlessly manage your anime and bump archives, effectively making you the captain of your anime collection. Worried about missing shows or bumps? Fear not! Toonami Tools is like your very own Going Mary, helping you fill in the gaps and complete your journey. So, ready to set sail, Toonami faithful?
 
-**ComBreakDirect:** Think of it as building your own Gundam instead of buying one off the shelf. DizqueTV and Tunarr are great, but what if you could have a streaming server that was custom-built for this exact mission? ComBreakDirect is our self-contained streaming solution—a Flask-powered vessel that takes your cutless lineup and serves it up as a live HDHomeRun tuner. It pre-renders commercial breaks so you never see that awkward loading screen, generates M3U playlists and XMLTV guides on the fly, and keeps Plex *and* Jellyfin fed at the same time. There's even a Toonami-styled landing page with copy buttons for all the important URLs. And the real party trick: ComBreakDirect channels never end. Built into every channel is a sleepless watchdog that—hours before your channel would naturally run out—quietly fires the ShowScheduler again, picks up each show right where it left off, and silently lengthens the marathon. You don't manage it. You don't poke it. You just create the channel once and it keeps marching forward whether you're tuned in or not, like a TV station that's been running since the Bush administration. No external platforms required—just you, your anime, and the power of the Absolution.
+**ComBreakDirect:** Think of it as building your own Gundam instead of buying one off the shelf. DizqueTV and Tunarr are great, but what if you could have a streaming server that was custom-built for this exact mission? ComBreakDirect is our self-contained streaming solution—a project-owned HTTP vessel that takes your cutless lineup and serves it up as a live HDHomeRun tuner. It pre-renders commercial breaks so you never see that awkward loading screen, generates M3U playlists and XMLTV guides on the fly, and keeps Plex *and* Jellyfin fed at the same time. There's even a Toonami-styled landing page with copy buttons for all the important URLs. And the real party trick: ComBreakDirect channels never end. Built into every channel is a sleepless watchdog that—hours before your channel would naturally run out—quietly fires the ShowScheduler again, picks up each show right where it left off, and silently lengthens the marathon. You don't manage it. You don't poke it. You just create the channel once and it keeps marching forward whether you're tuned in or not, like a TV station that's been running since the Bush administration. No external platforms required—just you, your anime, and the power of the Absolution.
+
+**Absolution Watch:** So we built the station, and then we looked at it and said okay but where do I actually *watch* this. Absolution isn't just the wizard you click through in a browser. There's a Watch button. You click it and you're on the couch in 1994, except the picture is your Toonami channel and the commercials are the ones you put there on purpose. The Guide is a real cable-box overlay sitting on top of the still-playing picture — Prevue's hotel-lobby grid that scrolls past whether you're ready or not, TiVo Central with a little mascot whose face says TOOM, the DirecTV glass, the FiOS sidebar, Comcast i-Guide creeping up from the bottom like the show never stopped. You can paint the rest of the ship however you want. TOM 1 is rust and rivets. TOM 2 is the Absolution, that's the default, that's the ship. There's even a 2001 toonami.com recreation with a hit counter that actually counts. You don't need Plex for this. You need a channel and a couch.
 
 All tools are accessible via the GUI (graphical user interface), making them easy to use for even the most novice pirates. So, what are you waiting for? Let's get started!
 
 # Pre-Requisites
 
-This application requires Python 3.11 and Git to be installed on your system. If not already installed, download and install [Python](https://www.python.org/downloads/) and [Git](https://git-scm.com/downloads). You also need an active internet connection to use the apps as they connect to IMDB. You can see the URLs in the config file.
+This application requires Python 3.11 and Git to be installed on your system. If not already installed, download and install [Python](https://www.python.org/downloads/) and [Git](https://git-scm.com/downloads). There are no third-party Python production packages to install: the application runtime uses the Python standard library. FFmpeg/FFprobe and curl remain external executables, and you also need an active internet connection for IMDB and other configured lookups. You can see the URLs in the config file.
 
 # How to Install
 
@@ -90,10 +92,6 @@ git clone https://github.com/theweebcoders/CommercialBreaker.git
 
 cd CommercialBreaker
 
-pip install -r requirements/pre_deps.txt
-
-pip install -r requirements.txt
-
 cp example-config.py config.py
 
 ```
@@ -105,7 +103,7 @@ This will create a folder in your home directory called CommercialBreaker. This 
 
 Create a folder in your home directory called "Tools."
 
-Download ffmpeg, ffplay, and ffprobe from https://www.ffmpeg.org/ and put them in the Tools folder or install them using the following the instruction given on the ffmpeg website. The program can call the ffmpeg, ffplay, and ffprobe executables directly, but to do so they need to be in the same folder as the program. (See FAQ)
+Download ffmpeg, ffplay, and ffprobe from https://www.ffmpeg.org/ and put them in the Tools folder, install them on PATH, or configure their paths in `config.py`. CommercialBreaker invokes these system executables directly. Keep curl installed as well; the built-in network client invokes it through `subprocess`. (See FAQ)
 
 Alternatively, we recommend installing it with [Chocolatey](https://chocolatey.org/install) if you are on Windows or [Homebrew](https://brew.sh/) if you are on Mac. It simplifies the process quite a bit.
 
@@ -124,12 +122,16 @@ This will start the TOM interface. You can now use the TOM interface to set up y
 
 # How to set up the Docker Container
 
+**Upgrading?** [Back up and verify your lineup and database](https://github.com/theweebcoders/CommercialBreaker/wiki/Docker-Setup#before-replacing-a-container) before replacing the container, even with `docker compose up`. Keep `/app/working` mounted: both Docker servers use `combreak_direct/channels.json` there by default.
+
 ## Option 1: Run the pre-built Docker image
 
 The easiest way to get started is to use the pre-built Docker image:
 
 ```bash
 docker run -p 8081:8081 -p 8083:8083 \
+  -v "/path/to/your/Database:/data" \
+  -e DB_DIR=/data -e DB_PATH=/data/Toonami.db \
   -v "/path/to/your/Anime:/app/anime" \
   -v "/path/to/your/Bumps:/app/bump" \
   -v "/path/to/your/SpecialBumps:/app/special_bump" \
@@ -143,7 +145,7 @@ docker run -p 8081:8081 -p 8083:8083 \
 
 ## Option 2: Build and run locally
 
-If you want to build and run this in a docker container locally, you will need to set up the environment variables in the .env file. You can see an example of this in the example.env file already in the folder. See the **How to Use (Absolution)** section for more info on this and how to, well, use Absolution.
+If you want to build and run this in a docker container locally, you will need to set up the environment variables in a .env file. See the **How to Use (Absolution)** section for the names and how to, well, use Absolution.
 
 To build the docker container, type the following command in the terminal:
 
@@ -337,7 +339,7 @@ If you're using ComBreakDirect, you don't need to enter a URL—it runs as part 
 
 **⚠️ Important for ComBreakDirect Users**: Unlike DizqueTV and Tunarr (which run independently), ComBreakDirect is part of CommercialBreaker. You'll need to **keep CommercialBreaker running** for your channel to stream. If you close TOM/Absolution/Clydes, ComBreakDirect stops too. Think of it like keeping your broadcast tower powered on!
 
-**Desktop (TOM) Users**: When using TOM on desktop, you'll need to manually start ComBreakDirect using the "Start ComBreakDirect Server" button on the first page. After creating your Toonami channel, you'll see a popup with a button labeled "Open Web UI & Move to Menu Bar" (Mac) or "Open Web UI & Move to Taskbar" (Windows). Click this button to open the ComBreakDirect Web UI in your browser and minimize TOM to your system tray, keeping the server running in the background. Don't use Cmd+Q (Mac) or Alt+F4 (Windows) to close—use the popup button instead. You can access the Web UI and quit the application from the tray icon. ComBreakDirect is automatically started in Docker containers.
+**Desktop (TOM) Users**: When using TOM on desktop, you'll need to manually start ComBreakDirect using the "Start ComBreakDirect Server" button on the first page. After creating your Toonami channel, the completion popup can open the ComBreakDirect Web UI and minimize TOM to the normal taskbar on Windows/Linux or the Dock on macOS. TOM stays visible there as a standard Tk window, so restore it from the taskbar/Dock when you need it. If background mode is enabled, closing the window minimizes it instead of stopping the server; use TOM's normal quit path when you want to stop the application completely. ComBreakDirect is automatically started in Docker containers. If you'd rather just watch it, that's Absolution — run the web UI, click Watch. That's the TV. The copy-button page is the tuner. Different websites.
 
 **Navigation**: After selecting your platform and entering the URL (if needed), you'll see either a "Skip" button (if using ComBreakDirect) or a "Continue" button (if using DizqueTV/Tunarr) at the bottom right of the window.
 
@@ -469,7 +471,7 @@ This will create your channel. It will take a few minutes, but when it's done yo
 
 If you're using ComBreakDirect, the system will push your cutless lineup to the streaming server, pre-render your commercial breaks (this might take a minute the first time), and generate M3U and XMLTV files. Once complete, you can add the channel to Plex using the M3U URL, or Plex might even auto-discover it via HDHomeRun emulation. It's like your Plex suddenly gained Sharingan and can now see your custom channel.
 
-**ComBreakDirect Desktop (TOM) Users**: After your channel is created, you'll see a popup with a button labeled "Open Web UI & Move to Menu Bar" (Mac) or "Open Web UI & Move to Taskbar" (Windows). Click this button to open the ComBreakDirect Web UI in your browser and minimize TOM to your system tray, keeping the server running in the background.
+**ComBreakDirect Desktop (TOM) Users**: After your channel is created, the popup's "Open Web UI" action also minimizes TOM to the normal taskbar on Windows/Linux or the Dock on macOS, keeping the server running while leaving a standard window you can restore.
 
 **ComBreakDirect channels are infinite by default.** From the moment your channel exists, something quietly works in the background to keep it from ever running out. About three hours before your channel would naturally end, a fresh batch of episodes gets stitched onto the end of it — same shows, picking up where each one left off, same Toonami flow. You don't see it happen. You don't have to do anything. It happens whether you're watching, asleep, or away for the week. The Continue button on this step is hidden for ComBreakDirect channels because there's nothing for you to continue. The channel does it itself. Make it once and forget about it.
 
@@ -550,11 +552,20 @@ So how does it know where your folders are? Well, you need to set some environme
 You need to set the following environment variables:
 
     ANIME_FOLDER - This is the folder that contains your Anime
-    BUMPS_FOLDER - This is the folder that contains your bumps
-    SPECIAL_BUMPS_FOLDER - This is the folder that contains your special bumps
+    BUMP_FOLDER - This is the folder that contains your bumps. Yes, singular. We know.
+    SPECIAL_BUMP_FOLDER - This is the folder that contains your special bumps
     WORKING_FOLDER - This is the folder that we will use for processing your Anime
+    COMMERCIAL_FOLDER - This is the folder for pre-rendered commercial breaks
 
-You set these variables in the .env file in the CommercialBreaker folder. You can see an example of this in the example.env file already in the folder.
+You set these in a .env file in the CommercialBreaker folder if you're using docker compose. Compose wants the host paths as ANIME_FOLDER_PATH, BUMP_FOLDER_PATH, and so on. Don't mix the two or you'll get a lineup of nothing and blame the Clydes.
+
+### The web interface has a TV now
+
+We snuck it in. The navbar has Watch. That's not a metaphor. That's a television. Theme is next to it if you want the rest of the site to look like 1999.
+
+You have to have picked ComBreakDirect and actually made a channel first. If you didn't, Watch will tell you to go do that instead of hanging forever like a loading screen from hell.
+
+Click Watch. Pick a channel. Guide puts the cable box on top of the picture. The picture keeps playing. TOM’s “Open Web UI” opens the ComBreakDirect tuner page (default `:8083`). To watch in your browser, run Absolution (`python3 main.py --webui`, or use Docker) and open `http://localhost:8081/watch` on the server.
 
 # How to use Clydes
 
@@ -635,7 +646,7 @@ If everything went right, you will find the cut videos in the output directory. 
 
 **Destructive Mode**: If checked, the original video will be deleted after it has been cut. If unchecked, the original videos are preserved. We recommend doing a test run without destructive mode first to ensure everything works correctly.
 
-**Cutless Mode**: When enabled, CommercialBreaker will detect commercial break points but won't physically cut your files. Instead, it creates metadata that allows your playback system (currently DizqueTV only) to simulate commercial breaks by knowing when to start and end videos. This preserves your original files and saves disk space. Note that Cutless Mode and Destructive Mode are mutually exclusive - enabling one will disable the other.
+**Cutless Mode**: When enabled, CommercialBreaker will detect commercial break points but won't physically cut your files. Instead, it creates metadata that allows DizqueTV 1.7+ or ComBreakDirect to simulate commercial breaks by knowing when to start and end videos. Tunarr does not support this. This preserves your original files and saves disk space. Note that Cutless Mode and Destructive Mode are mutually exclusive - enabling one will disable the other.
 
 **Fast Mode** and **Low Power Mode** affect the order of operations for detecting commercials:
 
@@ -762,13 +773,15 @@ ComBreakDirect is our self-contained continuous MPEG-TS streaming server—the S
 
 **WebUI** (`UI/WebUI.py`) - A Toonami-themed landing page at `http://localhost:8083/` with copy buttons for the tuner, playlist, and guide URLs plus quick setup reminders. It’s the command deck for dropping those links straight into Plex or Jellyfin.
 
+**Absolution Watch** (`GUI/absolution/routes/watch.py`) - We built the station and then we built the TV. Absolution's Watch page is a real in-browser television pointed at ComBreakDirect. You click Watch, you pick a channel, you're watching. The Guide button is a cable box overlay on top of the still-playing picture — Prevue, TiVo, DirecTV, FiOS, i-Guide, take your pick. Themes paint the rest of the ship. This is not the landing page on port 8083. That's the copy-paste card for Plex. This is the set. Port 8081. Different websites.
+
 **Intelligent Audio Selection** (`utilities/AudioTrackSelector.py`) - Because anime often has multiple audio tracks (Japanese, English dubs, commentary), ComBreakDirect intelligently selects the right audio track based on your configuration. By default it selects English (perfect for Toonami's English dub focus), but you can configure it to prefer Japanese, Spanish, or any other language in your config.py. No more manually specifying audio tracks for every file!
 
 **LineupExtender** (`docks/LineupExtender.py`) - The reason ComBreakDirect channels never run out. Picture a tireless stage manager who's been watching the clock — they know exactly when the current block is winding down, and a few hours before that happens they quietly tap the showrunner on the shoulder and say "hey, time to write the next batch." You don't see it. You're just watching One Piece. But behind the scenes, a fresh lineup is being stitched onto the end of the existing one — same shows, no seams, no gaps, no "Unknown Airing" cards showing up in the guide. It runs on real wall-clock time, not playback time, so the channel keeps growing whether you're tuned in or not. Create a channel once, walk away for a week, come back, and the marathon is still going strong with hundreds of hours of content queued ahead of you. That joke we made in the FAQ about an eight-thousand-year runtime? Stopped being a joke when this shipped.
 
 **InfiniteChannelExtender** (`ToonamiTools/InfiniteChannelExtender.py`) - The actual showrunner the LineupExtender pages when it's time for more content. This is the part that runs the lineup-stitching dance all over again — the same shows, the same bumps, the same Toonami flow — but it remembers exactly where each show left off. The previous block ended with Bleach Episode 18, so the next block opens with Bleach Episode 19. Naruto reached Episode 8, so it picks up at Episode 9. It's like Toonami remembering what they aired Tuesday and picking up there Wednesday — no reruns of episodes you just watched, no random jumps mid-season, just calm continuation the way the original block did it.
 
-The whole system runs on Flask (port 8083 by default) and includes HDHomeRun-style discovery so Plex can find it automatically. It's like having TOM run your entire broadcast operation with SARA handling the technical details while you sit back and enjoy the show.
+The whole system runs on CommercialBreaker's project-owned, standard-library HTTP runtime (port 8083 by default) and includes HDHomeRun-style discovery so Plex can find it automatically. It's like having TOM run your entire broadcast operation with SARA handling the technical details while you sit back and enjoy the show.
 
 
 **Congratulations, you have made a Toonami Channel!**
@@ -803,7 +816,6 @@ When you are done using CommercialBreaker, click the Exit button to close the pr
 - [ ] Cleanup the repo structure
 - [ ] Actually use the icon for favicon, TOM, etc
 - [ ] Cleanup the docker compose if the run didn't need the enviorment varibles does it??
-- [ ] Cleanup the requirments.txt
 - [ ] Clean up Commercial Breaker code
   - [ ] New ehanced method name is kind of ambiguous
 - [ ] While I am here find a way to make listen for silence callback a bit more verbose
@@ -847,22 +859,23 @@ Q: WEEKS??? 
 
 Q: What's the difference between traditional cutting and Cutless Mode?
 
-  Traditional cutting physically splits your video files at commercial break points, creating multiple files from a single episode. Cutless Mode detects the same break points but instead of cutting files, it creates metadata that tells your playback system (currently DizqueTV) where commercial breaks should occur. Cutless Mode has several advantages:
+  Traditional cutting physically splits your video files at commercial break points, creating multiple files from a single episode. Cutless Mode detects the same break points but instead of cutting files, it creates metadata that tells your playback system where commercial breaks should occur. Cutless Mode has several advantages:
   
   - Preserves your original files intact
   - Saves disk space (no duplicate content)
   - Faster processing after initial detection
   - Can be easily modified without re-cutting files
   
-  The downside is that it currently only works with DizqueTV and not yet with Tunarr. Choose traditional cutting for maximum compatibility or Cutless Mode for file preservation and efficiency.
+  Cutless Mode works with DizqueTV 1.7+ (we probe the HTTP API for the advanced program options) and with ComBreakDirect (forced on — ComBreakDirect *is* virtual cuts). Tunarr does not have the timestamp fields yet, so picking Tunarr turns Cutless off. Choose traditional cutting for Tunarr / maximum "it is just files" compatibility, or Cutless for file preservation and efficiency.
 
 Q: I'm not seeing the options for Cutless Mode in the GUI.
 
   There are a few reasons this could be happening. 
   - First, make sure you are using the latest version of CommercialBreaker. 
-  - If you are, Cutless Mode only works with DizqueTV and not with Tunarr.
-      - If you are using Tunarr, you will need to use traditional cutting.
-  - If you are using DizqueTV, use DizqueTV 1.7+ and the official `dizquetv` Python API package.
+  - Launch with `--cutless` (or `CUTLESS=true` in Docker). The checkbox does not appear unless Cutless was allowed at startup *and* the platform can actually do it.
+  - Tunarr does not support Cutless. You will need traditional cutting.
+  - ComBreakDirect always runs Cutless. If you picked it, you are already in Cutless Mode whether the checkbox is visible or not.
+  - DizqueTV needs 1.7+ and a reachable HTTP API. We look for `movieAdvancedOpen` in `/templates/program-config.html`. No DizqueTV Python package is required.
 
 Q: I got [WinError 2] The system cannot find the file specified
 
@@ -938,7 +951,19 @@ Q: My shows have commercials already; can I use this to remove them?
 Q: Can you make this work with Jellyfin?
 
 
-  We already did! ComBreakDirect works with both Plex and Jellyfin at the same time. Just add the HDHomeRun tuner to both Plex and Jellyfin using the same URL. Both will be able to tune into the channel simultaneously.
+  We already did! ComBreakDirect works with both Plex and Jellyfin at the same time. Just add the HDHomeRun tuner to both Plex and Jellyfin using the same URL. Both will be able to tune into the channel simultaneously. You can also skip both of them and just watch in the browser. Yes, there's a TV in Absolution now. Keep reading.
+
+Q: Wait, there's a TV in Absolution? I thought CommercialBreaker didn't play the files.
+
+  Yeah we built one. We built a whole streaming server and then we looked at it and said "okay but where do I actually watch this" and then we built the TV. Run Absolution, click Watch. You're in a hotel lobby in 1994 except it's your channel. There's a Prevue guide that scrolls whether you like it or not. There's a TiVo with a little guy named TOOM. There's DirecTV and FiOS and i-Guide if you miss those specifically. You can dress the rest of the site up like TOM 1 or the Adult Swim years or a 2001 toonami.com with a hit counter that actually works. ComBreakDirect has to be running and you have to have made a channel. Plex is optional. Sitting down is not.
+
+Q: Why did you add a player?
+
+  Because we're bored. Because we said yeah but do you know it'd be funny. Because we refuse to let this program go and we're running out of ideas.
+
+Q: I noticed that you have Comcast and Verizon and DirecTV, but what about [insert local TV provider]?
+
+  These are the only ones we've ever used. That and TiVo. And we've been to a hotel before. If you want us to add your local provider's niche box UI, join our Discord. We need reference screenshots, you need to be around to say "um, actually," and you need to be willing to give real feedback. We refuse to add anything that doesn't exactly match the period-specific box. Oh, and Pocky. Pocky would also help.
 
 
 Q: What is Networkless Mode?
@@ -953,7 +978,7 @@ Q: Can I request a new feature for the apps?
 
 Q: What's this ComBreakDirect thing and do I need it?
 
-  ComBreakDirect is our self-hosted HDHomeRun streaming server—think of it as building your own broadcast tower instead of renting space on someone else's. Do you need it? Nah, DizqueTV and Tunarr work great. But if you want maximum control, zero dependencies on external platforms, the satisfaction of saying "I built my own Toonami channel from scratch," and channels that *never end*, then ComBreakDirect is your jam. It handles everything: pre-rendered commercial breaks, XMLTV + M3U output, a slick landing page with copy-ready URLs, an HDHomeRun endpoint that Plex and Jellyfin can both tune at the same time, and a built-in watchdog per channel that keeps generating new episodes whether you're watching or not—create the channel once and it grows forever. The downsides? You're running your own server (more technical), and it's designed for cutless mode only. But if you're the type who builds Gundams instead of buying them, ComBreakDirect is calling your name.
+  ComBreakDirect is our self-hosted HDHomeRun streaming server—think of it as building your own broadcast tower instead of renting space on someone else's. Do you need it? Nah, DizqueTV and Tunarr work great. But if you want maximum control, zero dependencies on external platforms, the satisfaction of saying "I built my own Toonami channel from scratch," and channels that *never end*, then ComBreakDirect is your jam. It handles everything: pre-rendered commercial breaks, XMLTV + M3U output, a slick landing page with copy-ready URLs, an HDHomeRun endpoint that Plex and Jellyfin can both tune at the same time, a built-in watchdog per channel that keeps generating new episodes whether you're watching or not, and if you run Absolution there's an actual TV in the navbar now so you don't even need Plex. Create the channel once and it grows forever. The downsides? You're running your own server (more technical), and it's designed for cutless mode only. But if you're the type who builds Gundams instead of buying them, ComBreakDirect is calling your name.
 
 Q: Does this only work for Toonami?
 

@@ -224,13 +224,16 @@ def send_info(self, source: str, operation: str, message: str, **kwargs) -> None
 The LogicController provides methods for handling error messages:
 
 ```python
-def subscribe_to_error_messages(self, callback: callable) -> None:
+def subscribe_to_error_messages(self, callback: callable) -> callable:
     """
     Subscribe to error messages from any component.
-    
-    Args:
-        callback: Function to call with error data when an error occurs
+
+    Returns an idempotent unsubscribe function. LogicController.close() also
+    releases every outstanding subscription owned by the controller.
     """
+
+def close(self) -> None:
+    """Release broker subscriptions, callbacks, and controller threads."""
 ```
 
 ### Thread Safety
@@ -282,8 +285,11 @@ def get_error_summary(self) -> dict:
 
 **Error Subscription Methods**
 ```python
-def subscribe_to_error_messages(self, callback: callable) -> None:
-    """Subscribe to error messages. Callback receives (error_data dict)"""
+def subscribe_to_error_messages(self, callback: callable) -> callable:
+    """Subscribe to errors and return an idempotent unsubscribe function."""
+
+def close(self) -> None:
+    """Release every subscription and background handler owned by the controller."""
 
 def clear_error_messages(self) -> None:
     """Clear all error messages from all UIs"""

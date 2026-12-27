@@ -11,7 +11,10 @@ Server is just the security guard directing traffic to the right dock.
 
 import re
 
-from flask import Flask, Response, jsonify, request
+from API.utils.FontAssets import FONT_DIRECTORY
+from API.utils.ErrorManager import get_error_manager
+from API.utils.WebRuntime import (HTTPException, WebApplication, Response, jsonify, request,
+                                  send_from_directory, streaming_head_response)
 
 import config
 from .docks import LoadingDock, UnloadingDock
@@ -64,8 +67,16 @@ class ComBreakDirectServer:
 
             self._status("Commercial break rendering complete")
 
-        # Flask app
-        self.app = Flask(__name__)
+        # Project-owned HTTP application
+        self.app = WebApplication(__name__)
+
+        @self.app.errorhandler(Exception)
+        def unhandled(exc):
+            if isinstance(exc, HTTPException):
+                return exc
+            self._report_route_error("unhandled_request", exc)
+            return jsonify({'error': 'Internal server error'}), 500
+
         self._setup_routes()
 
         print(f"[SERVER] ComBreakDirect ready on {self.base_url}")
@@ -83,6 +94,11 @@ class ComBreakDirectServer:
             request_host = request.headers.get('Host', f"{self.host}:{self.port}")
             actual_url = f"http://{request_host}"
             return generate_landing_page(actual_url)
+
+        @self.app.route('/fonts/<path:filename>', methods=['GET'])
+        def fonts(filename):
+            """Serve the same CC0 font assets as the Absolution interface."""
+            return send_from_directory(FONT_DIRECTORY, filename)
 
         # ============ LOADING DOCK API ============
         @self.app.route('/channels', methods=['POST'])
@@ -115,8 +131,8 @@ class ComBreakDirectServer:
                     'guide_url': f"{self.base_url}/api/xmltv.xml"
                 })
             except Exception as e:
-                print(f"[SERVER] Error: {e}")
-                return jsonify({'error': str(e)}), 500
+                self._report_route_error("create_channel", e)
+                return jsonify({'error': 'Channel creation failed'}), 500
 
         # ============ UNLOADING DOCK API (Metadata Output) ============
         @self.app.route('/playlist.m3u8', methods=['GET'])
@@ -130,7 +146,8 @@ class ComBreakDirectServer:
                 playlist = self.unloading_dock.get_master_playlist(external_url)
                 return Response(playlist, mimetype='application/vnd.apple.mpegurl')
             except Exception as e:
-                return f"Error: {e}", 500
+                self._report_route_error("get_playlist", e)
+                return "Playlist generation failed", 500
 
         @self.app.route('/api/xmltv.xml', methods=['GET'])
         def get_xmltv():
@@ -139,7 +156,8 @@ class ComBreakDirectServer:
                 xmltv = self.unloading_dock.get_xmltv_guide()
                 return Response(xmltv, mimetype='application/xml')
             except Exception as e:
-                return f"Error: {e}", 500
+                self._report_route_error("get_xmltv", e)
+                return "Guide generation failed", 500
 
         # ============ PLEX DISCOVERY API ============
         @self.app.route('/discover.json', methods=['GET'])
@@ -189,6 +207,14 @@ class ComBreakDirectServer:
             if not channel_data:
                 return "Channel not found", 404
 
+            stream_headers = {
+                'Content-Type': 'video/mp2t',
+                'Cache-Control': 'no-cache',
+                'Access-Control-Allow-Origin': '*'
+            }
+            if request.method == 'HEAD':
+                return streaming_head_response(mimetype='video/mp2t', headers=stream_headers)
+
             # Ensure channel studio and broadcast tower are ready
             self.unloading_dock.ensure_channel_ready(channel_number, channel_data)
 
@@ -197,7 +223,7 @@ class ComBreakDirectServer:
             client_id = f"{request.remote_addr}:{uuid.uuid4().hex[:8]}"
 
             def generate():
-                """Generator that yields MPEG-TS chunks to Flask Response."""
+                """Generator that yields MPEG-TS chunks to the streaming response."""
                 antenna = None
                 try:
                     # Connect antenna to broadcast tower
@@ -218,15 +244,7 @@ class ComBreakDirectServer:
                         antenna.disconnect()
                         print(f"[SERVER] Disconnected antenna {client_id} from channel {channel_number}")
 
-            return Response(
-                generate(),
-                mimetype='video/mp2t',
-                headers={
-                    'Content-Type': 'video/mp2t',
-                    'Cache-Control': 'no-cache',
-                    'Access-Control-Allow-Origin': '*'
-                }
-            )
+            return Response(generate(), mimetype='video/mp2t', headers=stream_headers)
 
         # ============ STATUS ============
         @self.app.route('/status', methods=['GET'])
@@ -280,8 +298,8 @@ class ComBreakDirectServer:
                     'message': 'All data wiped - channels, towers, and pre-rendered breaks cleared'
                 })
             except Exception as e:
-                print(f"[SERVER] Wipe error: {e}")
-                return jsonify({'error': str(e)}), 500
+                self._report_route_error("wipe", e)
+                return jsonify({'error': 'Data wipe failed'}), 500
 
     def start_server(self, debug=False):
         """Start the server."""
@@ -309,6 +327,16 @@ class ComBreakDirectServer:
 
         print("[SERVER] Starting background commercial break rendering...")
         self._break_render_thread = self.loading_dock.break_renderer.start_background_renderer(valid_channels)
+
+    def _report_route_error(self, operation: str, exc: Exception) -> None:
+        print(f"[SERVER] {operation} failed: {exc}")
+        get_error_manager().send_error_level(
+            source="ComBreakDirectServer",
+            operation=operation,
+            message="ComBreakDirect request failed",
+            details=str(exc),
+            suggestion="Check the server log and S.A.R.A. error history for the failing operation",
+        )
 
     def _status(self, message: str) -> None:
         if not self._status_callback:

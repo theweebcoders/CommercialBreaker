@@ -10,6 +10,7 @@ from API.utils.DatabaseManager import get_db_manager
 from API.utils.ErrorManager import get_error_manager
 from API.utils.NetworkUtils import CurlHttpClient, RequestException
 from .utils import show_name_mapper
+from .Merger import ShowScheduler
 
 
 def load_lineup_rows(table: str, db_manager=None) -> list[dict]:
@@ -189,34 +190,13 @@ class ComBreakToComBreakDirect:
             )
             return
 
-        # Merge with any pre-existing cursor data, always taking the larger
-        # BLOCK_ID per show. The cursor table is shared across every channel
-        # the user has ever created — never roll it backwards just because
-        # this channel happened to be built from an earlier slice of content.
-        merged: dict[str, str] = {}
-        if self.db_manager.table_exists("last_used_episode_block"):
-            for existing in self.db_manager.fetchall_as_dicts(
-                "SELECT * FROM last_used_episode_block"
-            ):
-                show = existing.get("show")
-                block = existing.get("last_used_block")
-                if show and block:
-                    merged[show] = block
-
-        for show_key, block_id in cursor_from_lineup.items():
-            prev = merged.get(show_key)
-            if prev is None or block_id > prev:
-                merged[show_key] = block_id
-
-        data = [
-            {"show": show, "last_used_block": block_id}
-            for show, block_id in merged.items()
-        ]
-        self.db_manager.replace_table_data("last_used_episode_block", data)
+        # Seed this channel's own cursor. Other channels' rows are untouched;
+        # the shared (Page-7) cursor is left alone too — it belongs to the
+        # manual continuation flow, not to infinite channels.
+        ShowScheduler.write_cursor(self.db_manager, self.channel_number, cursor_from_lineup)
         print(
-            f"[ComBreakDirect] Seeded last_used_episode_block from initial "
-            f"lineup: {len(cursor_from_lineup)} shows derived "
-            f"({len(merged)} total now in cursor table)"
+            f"[ComBreakDirect] Seeded last_used_episode_block for channel "
+            f"{self.channel_number}: {len(cursor_from_lineup)} shows"
         )
 
     def _push_lineup(self, lineup: list[dict]) -> None:

@@ -19,19 +19,7 @@ RUN apt-get update && apt-get install -y \
 # Create and set working directory
 WORKDIR /app
 
-# Copy only requirements files first
-COPY requirements/ requirements/
-COPY requirements.txt .
-
-# Install wheel and setuptools first to ensure proper wheel building
-RUN pip install --no-cache-dir wheel setuptools
-
-# Install pre-dependencies
-RUN cd requirements && pip install --no-cache-dir -r pre_deps.txt
-
-# Install Python dependencies (exclude pystray - requires GUI)
-RUN grep -v "pystray" requirements/runtime.txt > requirements/runtime_docker.txt
-RUN cd requirements && pip install --no-cache-dir -r runtime_docker.txt
+# Production code has no third-party Python package dependencies.
 
 # Final stage
 FROM deps AS final
@@ -80,6 +68,7 @@ ENV ANIME_FOLDER=/app/anime \
     BUMP_FOLDER=/app/bump \
     SPECIAL_BUMP_FOLDER=/app/special_bump \
     WORKING_FOLDER=/app/working \
+    CBDIRECT_DOCKER=1 \
     COMMERCIAL_FOLDER=/app/commercials \
     ENVIRONMENT=production \
     PYTHONUNBUFFERED=1 \

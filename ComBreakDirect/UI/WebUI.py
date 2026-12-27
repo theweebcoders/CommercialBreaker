@@ -1,14 +1,18 @@
 """
-ComBreakDirect WebUI - Integrated with Flask on port 8083.
+ComBreakDirect WebUI - Integrated with WebRuntime on port 8083.
 
 Provides landing page with setup information and copy buttons.
 """
+
+
+from API.utils.FontAssets import font_face_rules, text_font_faces
 
 
 def get_base_styles() -> str:
     """Get the Toonami-themed CSS styles."""
     return """
     <style>
+        FONT_FACE_RULES
         @keyframes grid-scroll {
             0% { background-position: 0 0; }
             100% { background-position: 60px 60px; }
@@ -36,7 +40,7 @@ def get_base_styles() -> str:
         }
 
         body {
-            font-family: 'Rajdhani', Arial, sans-serif;
+            font-family: 'Breaker Text', Arial, sans-serif;
             background-color: #000924;
             background-image: linear-gradient(45deg, rgba(0, 140, 255, 0.2) 1px, transparent 1px), linear-gradient(-45deg, rgba(0, 140, 255, 0.3) 1px, transparent 1px);
             background-size: 30px 30px;
@@ -131,7 +135,7 @@ def get_base_styles() -> str:
         }
 
         .copy-btn {
-            font-family: 'Rajdhani', sans-serif;
+            font-family: 'Breaker Text', sans-serif;
             font-size: 14px;
             font-weight: 600;
             color: #00ffff;
@@ -159,7 +163,7 @@ def get_base_styles() -> str:
         }
 
         .nav-btn {
-            font-family: 'Rajdhani', sans-serif;
+            font-family: 'Breaker Text', sans-serif;
             font-size: 16px;
             font-weight: 600;
             color: #00ffff;
@@ -216,7 +220,7 @@ def get_base_styles() -> str:
         }
 
         .channel-selector {
-            font-family: 'Rajdhani', sans-serif;
+            font-family: 'Breaker Text', sans-serif;
             font-size: 16px;
             color: #00ffff;
             background: rgba(0, 20, 40, 0.8);
@@ -288,7 +292,7 @@ def get_base_styles() -> str:
         }
 
         .popup-close-btn {
-            font-family: 'Rajdhani', sans-serif;
+            font-family: 'Breaker Text', sans-serif;
             font-size: 18px;
             font-weight: 700;
             color: #00ffff;
@@ -310,7 +314,7 @@ def get_base_styles() -> str:
             text-shadow: 0 0 12px rgba(0, 255, 255, 1);
         }
     </style>
-    """
+    """.replace("FONT_FACE_RULES", font_face_rules(text_font_faces()))
 
 
 def generate_landing_page(base_url: str) -> str:
@@ -321,7 +325,6 @@ def generate_landing_page(base_url: str) -> str:
     <head>
         <meta charset="UTF-8">
         <title>ComBreakDirect</title>
-        <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600;700&display=swap" rel="stylesheet">
         {get_base_styles()}
     </head>
     <body>

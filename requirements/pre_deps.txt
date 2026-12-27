@@ -1,2 +1,1 @@
-m3u8==3.*
-objectrest==1.*
+# No bootstrap Python packages are required.

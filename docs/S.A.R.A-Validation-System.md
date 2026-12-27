@@ -674,16 +674,10 @@ All step validators inherit from `BaseValidator` and validate a specific pipelin
 **Required Tables**: `app_data`
 
 **Validates:**
-- All required folder paths are configured in app_data
-- Folder paths are non-empty
-- Folders actually exist on disk
-- Folders are accessible (read/write permissions)
+- Working directory can be resolved (`app_data.working_dir`, else `/app/working`)
+- `<working_dir>/cut/` and `<working_dir>/toonami_filtered/` exist, *or* a later step (Toonami_Episodes) already ran so we infer FolderMaker happened somewhere else (Docker)
 
-**Required Folders:**
-- ANIME_FOLDER_PATH
-- BUMPS_FOLDER_PATH
-- WORKING_FOLDER_PATH
-- SPECIAL_BUMPS_FOLDER_PATH (optional)
+The anime / bump / special-bump / commercials folder paths live in `app_data` as `anime_folder`, `bump_folder`, `special_bump_folder`, `working_folder`, `commercial_folder`. Those are set by TOM's Browse buttons or by `AutoDockerFolders.py` from `ANIME_FOLDER` / `BUMP_FOLDER` / etc. They are not `ANIME_FOLDER_PATH`. See [Configuration Reference](Configuration-Reference.md).
 
 ---
 
@@ -1056,7 +1050,7 @@ def get_pipeline_status(self) -> PipelineStatus:
 
 ## Page8 Diagnostics Interface
 
-S.A.R.A. validation is accessed through **Page8** in both TOM (Tkinter) and Absolution (REMI) interfaces.
+S.A.R.A. validation is accessed through **Page8** in both TOM (Tkinter) and Absolution (the project-owned web runtime) interfaces.
 
 ### Accessing Page8
 
@@ -1308,13 +1302,14 @@ Comprehensive test suite for all validators including:
 
 ```bash
 # Run all validator tests
-pytest tests/test_validator_scenarios.py -v
+python -m unittest -v tests.test_validator_scenarios
 
-# Run specific test
-pytest tests/test_validator_scenarios.py::test_commercial_breaker_validation -v
+# Run a specific test method
+python -m unittest -v tests.test_validator_scenarios.ValidatorScenarioTests.test_commercial_breaker_requires_timestamps
 
-# Run with detailed output
-pytest tests/test_validator_scenarios.py -v -s
+# Run full repository discovery -- offline and fast; the end-to-end
+# S.A.R.A. workflow scenario is skipped unless CB_RUN_E2E=1 is set
+python -m unittest discover -v
 ```
 
 ### Test Patterns

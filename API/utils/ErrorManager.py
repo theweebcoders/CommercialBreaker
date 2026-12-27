@@ -23,13 +23,6 @@ class ErrorManager:
             self._initialized = True
             self.message_broker = get_message_broker()
             self._error_history = deque(maxlen=100)  # Store last 100 errors
-            self._setup_error_channel()
-    
-    def _setup_error_channel(self):
-        """Initialize the error message channel in the message broker"""
-        # The channel will be created automatically when first published to
-        # Subscribe to error channels
-        self._error_queue = self.message_broker.subscribe(["error_messages"])
     
     def send_error(self, 
                   level: str,

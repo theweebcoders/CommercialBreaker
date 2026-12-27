@@ -48,7 +48,7 @@ def start_server(host: str | None = None, port: int | None = None,
     host = host or getattr(config, "CBDIRECT_HOST", "0.0.0.0")
     port = port or getattr(config, "CBDIRECT_PORT", 8083)
 
-    # Create the API server (WebUI is integrated into Flask routes)
+    # Create the API server (WebUI is integrated into WebRuntime routes)
     server = ComBreakDirectServer(host=host, port=port, status_callback=status_callback)
 
     # Start the API server (this blocks)

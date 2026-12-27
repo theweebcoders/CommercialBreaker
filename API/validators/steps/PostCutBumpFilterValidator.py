@@ -50,6 +50,18 @@ class PostCutBumpFilterValidator(BaseValidator):
         postcut_tables = self._find_postcut_tables()
         return len(postcut_tables) > 0
 
+    def _bump_chain_mode(self) -> str:
+        """Resolved bump chain mode from app_data: stored value, else the
+        platform default (loop for combreakdirect, open otherwise)."""
+        if not self.table_exists('app_data'):
+            return 'open'
+        row = self.db_manager.fetchone("SELECT value FROM app_data WHERE key = 'bump_chain_mode'")
+        if row and row[0] in ('open', 'loop'):
+            return row[0]
+        from ToonamiTools.MultiLineup import default_mode_for_platform
+        platform = self.db_manager.fetchone("SELECT value FROM app_data WHERE key = 'platform_type'")
+        return default_mode_for_platform(platform[0] if platform else None)
+
     def validate(self) -> ValidationResult:
         """
         Validate PostCutBumpFilter output.
@@ -230,13 +242,24 @@ class PostCutBumpFilterValidator(BaseValidator):
                 reordered_count = self.get_row_count(reordered_table)
                 result.metadata[f"v{version}_reordered_postcut_bumps"] = reordered_count
 
-                # Reordered table should have same or fewer entries (due to chaining)
-                if reordered_count > data_count:
+                # Open mode uses each bump once, so reordered <= data. Loop mode
+                # repeats bumps to close the chain, so reordered >= data is
+                # expected there and is not a finding.
+                if reordered_count > data_count and self._bump_chain_mode() != 'loop':
                     self.add_issue(
                         result,
                         ValidationLevel.WARNING,
                         f"Version {version}: Reordered table has more entries than data table",
                         f"Reordered: {reordered_count}, Data: {data_count}",
                         "This is unusual - reordered table should not exceed data table",
+                        table=reordered_table
+                    )
+                elif reordered_count < data_count and self._bump_chain_mode() == 'loop':
+                    self.add_issue(
+                        result,
+                        ValidationLevel.INFO,
+                        f"Version {version}: Loop mode left {data_count - reordered_count} bump(s) out",
+                        f"Reordered: {reordered_count}, Data: {data_count}",
+                        "Shows the loop cannot reach were left out (user chose to keep every connection)",
                         table=reordered_table
                     )

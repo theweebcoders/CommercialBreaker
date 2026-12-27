@@ -2,10 +2,10 @@ import threading
 import time
 import os
 import glob
+import shutil
 import sys
 from ComBreak import CommercialBreakerLogic
 import config
-import curses
 from pathlib import Path
 try:
     from API.FrontEndLogic import LogicController
@@ -18,8 +18,8 @@ except ImportError:
 class CommercialBreakerCLI:
     """A class that represents the CLI of the Commercial Breaker program."""
     def __init__(self, *, cutless_enabled: bool | None = None):
-        # make sure __del__ can always find stdscr even if __init__ aborts
-        self.stdscr = None
+        self._status_active = False
+        self._status_lock = threading.Lock()
         self.logic = CommercialBreakerLogic()
         # Guard against missing LogicController
         if has_logic_controller:
@@ -58,115 +58,79 @@ class CommercialBreakerCLI:
         self.fast_mode = False
         self.progress_var = 0
         self.status_label = "Ready"
-        self.stdscr = None
         self.task_complete = threading.Event()
         self.input_mode = "folder"  # Default to folder mode for backward compatibility
 
     def update_status(self, text):
-        """Update the status label if it has changed and stdscr is initialized."""
-        if self.stdscr is not None and self.status_label != text:
+        """Update the live terminal status line."""
+        if self.status_label != text:
             self.status_label = text
-            self.stdscr.move(0, 0)
-            self.stdscr.clrtoeol()
-            self.stdscr.addstr(f"Status: {self.status_label}")
-            self.stdscr.refresh()
-
+            self._render_status()
 
     def status_printer(self):
-        """Continuously print the status label."""
+        """Continuously refresh the status line for quiet operations."""
         while True:
-            self.update_status(self.status_label)
-            time.sleep(1)  # Update every second
+            self._render_status()
+            time.sleep(1)
 
     def __del__(self):
-        """Safely reset the terminal before exiting."""
-        try:
-            stdscr = getattr(self, "stdscr", None)
-            if stdscr is not None:
-                curses.nocbreak()
-                stdscr.keypad(False)
-                curses.echo()
-                curses.endwin()
-        except curses.error:
-            pass  # Handle the exception if curses is already terminated
+        """Finish an active status line before the object is discarded."""
+        self.stop_status_display()
 
-
-    def create_status_bar(self):
-        """Create a permanent status bar using curses."""
-        self.stdscr.move(2, 0)  # Move to the third line of the terminal to avoid the top edge
-        self.stdscr.clrtoeol()  # Clear anything previously on this line
-        self.stdscr.addstr("Progress: 0%")  # Initialize the status bar with 0% progress
-        self.stdscr.refresh()  # Refresh the screen to show the update
-
-    def update_status_bar(self):
-        """Update the progress in the status bar using curses."""
-        progress_str = f"Progress: {self.progress_var:.2f}%"
-        width = curses.COLS - 1  # Get the width of the window
-        padded_progress_str = progress_str.ljust(width)  # Pad the string to the full width of the window
-        self.stdscr.move(2, 0)  # Move the cursor two lines below the top of the terminal
-        self.stdscr.clrtoeol()  # Clear the line
-        self.stdscr.addstr(padded_progress_str)  # Print the padded progress
-        self.stdscr.refresh()  # Refresh the screen to show the update
+    def _render_status(self):
+        if not self._status_active:
+            return
+        with self._status_lock:
+            line = f"Status: {self.status_label} | Progress: {self.progress_var:.2f}%"
+            width = max(20, shutil.get_terminal_size(fallback=(80, 24)).columns - 1) if sys.stdout.isatty() else len(line)
+            sys.stdout.write("\r" + line[:width].ljust(width))
+            sys.stdout.flush()
 
     def update_progress(self, current, total):
-        """Update the progress bar."""
-        if total > 0:
-            self.progress_var = (current / total * 100)
-        else:
-            self.progress_var = 0  # Set progress to 0 if total is 0 to avoid division by zero
-        self.update_status_bar()
+        """Update the progress percentage without a terminal UI dependency."""
+        self.progress_var = (current / total * 100) if total > 0 else 0
+        self._render_status()
 
     def reset_progress_bar(self):
         """Reset the progress bar to zero."""
         self.update_progress(0, 1)
 
     def show_status_bar(self):
-        """Show the status and progress bar."""
-        self.stdscr.move(0, 0)  # Position for the status bar
-        self.stdscr.clrtoeol()  # Clear the line
-        self.stdscr.addstr("Status: Ready")
-        self.stdscr.move(2, 0)  # Position for the progress bar
-        self.stdscr.clrtoeol()
-        self.stdscr.addstr("Progress: 0%")
-        self.stdscr.refresh()
+        """Show the current status and progress on one live terminal line."""
+        self._render_status()
 
-    def start_curses(self):
-        """Start the curses window and set up the status bar."""
-        self.stdscr = curses.initscr()
-        curses.noecho()
-        curses.cbreak()
-        self.stdscr.keypad(True)
-        self.create_status_bar()
+    def start_status_display(self):
+        """Enable the standard-output status display."""
+        self._status_active = True
+        self._render_status()
 
-    def stop_curses(self):
-        """Reset the terminal before exiting."""
-        if self.stdscr is not None:
-            curses.nocbreak()
-            self.stdscr.keypad(False)
-            curses.echo()
-            curses.endwin()
-            self.stdscr = None  # Reset the stdscr attribute
+    def stop_status_display(self):
+        """Finish and disable the standard-output status display."""
+        if getattr(self, "_status_active", False):
+            with self._status_lock:
+                sys.stdout.write("\n")
+                sys.stdout.flush()
+            self._status_active = False
 
     def _run_and_notify(self, task, done_callback, task_name, destructive_mode=False, cutless_mode=False, low_power_mode=False, fast_mode=False, reset_callback=None):
         self.task_complete.clear()  # Clear the event at the start of a new task
         try:
             self.update_status(f"Started task: {task_name}")
             if task_name == "Detect Black Frames":
-                self.start_curses()
+                self.start_status_display()
                 self.show_status_bar()
                 self.reset_progress_bar()
                 task(self.input_path, self.output_path, self.update_progress, self.update_status, low_power_mode, fast_mode, reset_callback)
-                self.stop_curses()
+                self.stop_status_display()
             elif task_name == "Cut Video":
-                self.start_curses()
+                self.start_status_display()
                 self.show_status_bar()
                 self.reset_progress_bar()
                 task(self.input_path, self.output_path, self.update_progress, self.update_status, destructive_mode, cutless_mode)
-                self.stop_curses()
+                self.stop_status_display()
             self.update_status(f"Finished task: {task_name}")
-            done_callback(task_name)
         finally:
-            self.stop_curses()
+            self.stop_status_display()
             done_callback(task_name)
             self.task_complete.set()  # Set the event when the task is done
 

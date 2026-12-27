@@ -1,6 +1,4 @@
 import argparse
-from GUI import TOM, CommercialBreaker, Absolution
-from CLI import clydes, CommercialBreakerCLI
 
 def main():
     parser = argparse.ArgumentParser(description="Run different parts of the application.")
@@ -20,18 +18,23 @@ def main():
         args.tom = True
 
     if args.tom:
+        from GUI import TOM
         TOM()
     elif args.clydes:
+        from CLI import clydes
         # Pass through any extra args (e.g., network name after --)
         if extra:
             clydes(extra)
         else:
             clydes()
     elif args.combreak:
+        from GUI import CommercialBreaker
         CommercialBreaker()
     elif args.webui:
+        from GUI import Absolution
         Absolution()
     elif args.combreakcli:
+        from CLI import CommercialBreakerCLI
         CommercialBreakerCLI()
 
 if __name__ == "__main__":

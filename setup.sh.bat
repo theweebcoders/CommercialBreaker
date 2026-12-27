@@ -63,11 +63,9 @@
 :;     cd CommercialBreaker
 :; fi
 :; 
-:; # Install dependencies
-:; echo "📦 Installing dependencies..."
-:; pip install -r requirements/pre_deps.txt || exit 1
-:; pip install -r requirements.txt || exit 1
-:; 
+:; # Production code has no third-party Python package dependencies.
+:; echo "✓ No Python packages to install"
+:;
 :; # Copy example-config.py to config.py if needed
 :; if [ -f "example-config.py" ] && [ ! -f "config.py" ]; then
 :;     echo "📋 Creating config.py from example..."
@@ -151,14 +149,8 @@ if exist "CommercialBreaker" (
     cd CommercialBreaker
 )
 
-:: Install dependencies
-echo 📦 Installing dependencies...
-pip install -r requirements\pre_deps.txt || goto :error
-pip install -r requirements.txt || goto :error
-
-:: Install Windows-specific dependencies
-echo 📦 Installing Windows-specific dependencies...
-pip install windows-curses || goto :error
+:: Production code has no third-party Python package dependencies.
+echo ✓ No Python packages to install
 
 :: Copy example-config.py to config.py if needed
 if exist "example-config.py" if not exist "config.py" (

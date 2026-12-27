@@ -19,6 +19,9 @@ CommercialBreaker & Toonami Tools automate a continuous Toonami marathon by inte
   - HDHomeRun emulation for Plex & Jellyfin DVR integration
 - **Toonami Tools**: Generate custom lineups with authentic bump integration
 - **Multiple Interfaces**: GUI (TOM), Web UI (Absolution), and CLI (Clydes)
+- **In-Browser TV**: Absolution's `/watch` page plays ComBreakDirect channels in a native `<video>` tag, with Toonami-era themes and cable-box guide skins (Prevue, TiVo, DirecTV, FiOS, i-Guide). No Plex required for that path.
+- **Standard-Library Production Runtime**: No third-party Python production packages; project-owned HTTP, process, text, theme, and terminal-status utilities
+- **External Media and Network Tools**: FFmpeg/FFprobe and curl remain system executables
 - **Multi‑Network Support**: Not just Toonami — switch the active network from the Advanced settings in TOM/Absolution or at Clydes startup. Includes **Networkless mode** to bypass Wikipedia validation and use any custom content collection
 - **Platform Support**: Works with DizqueTV, Tunarr, or self-hosted ComBreakDirect
 - **Plex Integration**: Seamless integration with your existing Plex library and HDHomeRun-style discovery
@@ -36,6 +39,7 @@ CommercialBreaker & Toonami Tools automate a continuous Toonami marathon by inte
 - **[User Guides](User-Guides.md)** - Interface-specific guides
 - **[Cutless Mode](Cutless.md)** - How to use virtual cuts instead of physical files
 - **[ComBreakDirect](ComBreakDirect.md)** - Self-hosted streaming server guide
+- **[Watch](Watch.md)** - Absolution's in-browser TV: era themes, cable-box skins, no JavaScript player
 - **[File Naming Conventions](File-Naming-Conventions.md)** - Proper naming schemes
 - **[Troubleshooting](Troubleshooting.md)** - Common issues and solutions
 - **[FAQ](FAQ.md)** - Frequently asked questions
@@ -45,12 +49,14 @@ CommercialBreaker & Toonami Tools automate a continuous Toonami marathon by inte
 - **[S.A.R.A. Validation System](S.A.R.A-Validation-System.md)** - Database validation and diagnostics
 - **[API Reference](API-Reference.md)** - Technical implementation details
 - **[Component Documentation](Component-Documentation.md)** - Individual tool descriptions
+- **[Error Handling Guide](Error-Handling-Guide.md)** - How to raise errors that actually teach
+- **[Error History System](Error-History-System.md)** - The 📋 button and the last 100 mistakes
 - **[Developer Guide](Developer-Guide.md)** - Contributing and development info
 
 ### Reference Materials
 - **[Configuration Reference](Configuration-Reference.md)** - All configuration options
 - **[Docker Setup](Docker-Setup.md)** - Container deployment
-- **[Platform Integration](Platform-Integration.md)** - DizqueTV and Tunarr setup
+- **[Platform Integration](Platform-Integration.md)** - DizqueTV, Tunarr, ComBreakDirect, Plex, Jellyfin
 
 ## Project Structure
 
@@ -64,7 +70,7 @@ CommercialBreaker/
 ├── CLI/                    # Command-Line Interfaces (clydes)
 ├── ComBreak/               # Commercial detection and processing tools
 ├── ComBreakDirect/         # Self-hosted continuous MPEG-TS streaming server
-│   ├── ComBreakDirectServer.py  # Flask application
+│   ├── ComBreakDirectServer.py  # Project-owned WebRuntime application
 │   ├── docks/             # Core processing modules (Loading, Factory, Unloading)
 │   ├── utilities/         # BroadcastTower, audio selection, pre-rendering
 │   └── UI/                # WebUI with landing page

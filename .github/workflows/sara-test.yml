@@ -16,78 +16,51 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      # Use Python 3.10 so that 'cgi' isn’t deprecated yet.
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.10'
+          python-version: '3.11'
 
-      # Pin setuptools to <81 so pkg_resources warnings go away,
-      # and upgrade pip, wheel, build.
-      - name: Upgrade pip and pin setuptools
-        run: |
-          python -m pip install --upgrade pip
-          pip install "setuptools<81" wheel build
-
-      - name: Install pre-dependencies
-        run: pip install -r requirements/pre_deps.txt
-
-      - name: Install m3u8 early for build
-        run: pip install m3u8
-
-      # Generate a minimal setup.py on the fly so pip can install the project directory
-      - name: Create minimal setup.py
-        run: |
-          cat << 'EOF' > setup.py
-          from setuptools import setup, find_packages
-
-          setup(
-            name="commercialbreaker",
-            version="0.1.0",
-            packages=find_packages(),
-          )
-          EOF
-
-      # Now pip can install the root directory as a package
-      - name: Install your project with no build isolation
-        run: pip install --no-build-isolation .
-
-      - name: Install runtime dependencies
-        run: pip install -r requirements/runtime.txt
-
-      - name: Install graphics dependencies
-        run: pip install -r requirements/graphics.txt
-
-      - name: Install headless dependencies (optional, if needed)
-        run: pip install -r requirements/headless.txt
-
-      - name: Install main requirements (this will handle -r includes cleanly)
-        run: pip install -r requirements.txt
-
-      - name: Install test dependencies
-        run: pip install -r requirements/tests.txt
+      # No pip step: production code is standard-library only, and
+      # tests/test_dependency_replacements.py keeps it that way.
 
       - name: Copy example-config.py to config.py
         run: cp example-config.py config.py
 
-      - name: Download sample fixture
+      # The fixture is a real library listing, so it lives outside the repo.
+      # Pull requests from forks get no secrets; the run fails here rather
+      # than passing without S.A.R.A. having run.
+      - name: Download S.A.R.A. fixture
         env:
           NC_USER: ${{ secrets.NEXTCLOUD_USER }}
           NC_PASS: ${{ secrets.NEXTCLOUD_APP_PASSWORD }}
           FILE_URL: ${{ secrets.NEXTCLOUD_FILE_URL }}
         run: |
+          if [ -z "$NC_USER" ] || [ -z "$NC_PASS" ] || [ -z "$FILE_URL" ]; then
+            echo "::error::S.A.R.A. fixture secrets are not available to this run (fork PRs don't receive secrets). A maintainer has to run this workflow."
+            exit 1
+          fi
           mkdir -p tests/fixtures
-          curl -u "${NC_USER}:${NC_PASS}" -L "${FILE_URL}" \
-               --output tests/fixtures/sample.txt
+          # Credentials go to curl on stdin, not argv.
+          printf 'user = "%s:%s"\n' "$NC_USER" "$NC_PASS" \
+            | curl --fail --silent --show-error -L -K - "$FILE_URL" \
+                   --output tests/fixtures/anime_fixture.txt
+          echo "fixture: $(wc -l < tests/fixtures/anime_fixture.txt) paths"
 
-      - name: Run S.A.R.A. tests
+      - name: Unit tests
+        id: unit-tests
+        run: python -m unittest discover -v
+        continue-on-error: true
+
+      - name: Run S.A.R.A. end-to-end workflow
         id: run-tests
-        run: |
-          pytest tests/test_sara_automatic.py --maxfail=1 --disable-warnings -v -s
+        env:
+          CB_RUN_E2E: "1"
+        run: python -m unittest tests.test_sara_automatic -v
         continue-on-error: true
 
       - name: Comment PR on failure
-        if: steps.run-tests.outcome == 'failure'
+        if: github.event_name == 'pull_request' && (steps.unit-tests.outcome == 'failure' || steps.run-tests.outcome == 'failure')
         uses: actions/github-script@v7
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
@@ -101,7 +74,7 @@ jobs:
               The automated tests did not pass. Please check the [workflow logs](https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}) for details.
 
               **Required actions:**
-              1. Run \`pytest tests/test_sara_automatic.py -v -s\` locally
+              1. Run \`python -m unittest discover -v\` locally (and \`CB_RUN_E2E=1 python -m unittest tests.test_sara_automatic -v\` if you have the fixture)
               2. Fix any failing tests
               3. Push your fixes to update this PR
 
@@ -109,5 +82,5 @@ jobs:
             })
 
       - name: Fail workflow if tests failed
-        if: steps.run-tests.outcome == 'failure'
+        if: steps.unit-tests.outcome == 'failure' || steps.run-tests.outcome == 'failure'
         run: exit 1

@@ -1,8 +1,8 @@
 import os
-import psutil
 import threading
 import tkinter as tk
 from ComBreak.CommercialBreakerLogic import CommercialBreakerLogic
+from API.utils.ProcessManager import terminate_descendant_processes
 from tkinter import filedialog, messagebox, ttk
 try:
     from API.FrontEndLogic import LogicController
@@ -363,17 +363,8 @@ class CommercialBreakerGUI:
         return True
 
     def exit_program(self):
-        """Exit the program."""
-        main_process_pid = os.getpid()  # Get the PID of the main process
-        main_process = psutil.Process(main_process_pid)
-
-        # Iterate through child processes and terminate them
-        for child_process in main_process.children(recursive=True):
-            try:
-                child_process.terminate()
-            except Exception:
-                pass  # Handle exceptions as needed
-
+        """Exit the program after terminating all worker descendants."""
+        terminate_descendant_processes()
         os._exit(0)
 
     def update_progress(self, current, total):

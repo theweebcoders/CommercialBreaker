@@ -8,7 +8,7 @@ Choose your preferred interface to get started with CommercialBreaker & Toonami 
 The primary GUI interface that provides the most complete and user-friendly experience. Perfect for first-time users and regular operation.
 
 ### Absolution (Web Interface)
-A web-based interface designed for Docker deployments and remote access. Ideal for server installations.
+A web-based interface designed for Docker deployments and remote access. Same wizard as TOM, plus a **Watch** page that is an actual in-browser TV (era themes, hotel-lobby / TiVo / DirecTV / FiOS / i-Guide skins) pointed at ComBreakDirect. Ideal for server installations, and also for sitting on the couch without adding a tuner to Plex.
 
 ### Clydes (Command Line Interface)
 A question-based CLI for users who prefer terminal interactions or need scriptable automation.
@@ -156,7 +156,10 @@ This is where the magic happens! See the [Commercial Breaking detailed guide](#c
 > **ComBreakDirect users**: this section doesn't apply to you. Your channel never ends, so there's no "Let's Make Another Channel" — Page 7 is hidden. If you want a different version of Toonami (e.g., a separate channel for Uncut Mixed), go back to Page 6 and create another ComBreakDirect channel with a different channel number; each one extends independently.
 
 #### Dark Mode
-Toggle with the button in bottom-left corner for comfortable viewing.
+Toggle with the button in bottom-left corner for comfortable viewing. TOM's dark and light palettes are built with the project's own `tkinter`/`ttk` theme module.
+
+#### ComBreakDirect Background Mode
+When background mode is enabled, TOM uses normal Tk minimization so ComBreakDirect can keep running. Restore TOM from the taskbar on Windows/Linux or the Dock on macOS; there is no separate tray menu.
 
 #### Advanced Settings (Change Network)
 - On Page 1, click “Advanced.”
@@ -176,14 +179,17 @@ Absolution provides the same functionality as TOM but through a web interface, m
 ### Key Differences from TOM
 
 #### Environment Variables Required
-Instead of folder selection, Absolution uses environment variables set in `.env`:
+Instead of folder selection, Absolution in Docker reads in-container env vars (set by the image / compose) and `AutoDockerFolders.py` writes them into `app_data`:
 
 ```bash
-ANIME_FOLDER=/path/to/your/anime
-BUMPS_FOLDER=/path/to/your/bumps  
-SPECIAL_BUMPS_FOLDER=/path/to/your/special_bumps
-WORKING_FOLDER=/path/to/your/working
+ANIME_FOLDER=/app/anime
+BUMP_FOLDER=/app/bump
+SPECIAL_BUMP_FOLDER=/app/special_bump
+WORKING_FOLDER=/app/working
+COMMERCIAL_FOLDER=/app/commercials
 ```
+
+Host-side compose names are `ANIME_FOLDER_PATH`, `BUMP_FOLDER_PATH`, and friends. Plural `BUMPS_FOLDER` is not a name the Python reads. Full table: [Configuration Reference](Configuration-Reference.md).
 
 #### Docker-First Design
 - Intended for containerized deployment
@@ -197,7 +203,7 @@ WORKING_FOLDER=/path/to/your/working
 
 ### Using Absolution
 
-1. **Set up environment variables** in `.env` file
+1. **Docker**: folders come from the compose mounts / in-container env vars. Native Absolution still expects you to have a working `config.py`; folder browse is a TOM thing.
 2. **Start the web server**: `python3 main.py --webui`
 3. **Open browser** to `http://localhost:8081`
 4. **Follow TOM workflow** - interface is nearly identical
@@ -209,13 +215,29 @@ WORKING_FOLDER=/path/to/your/working
 
 For server deployments, replace `localhost` with your server's IP address.
 
+### Watch (the TV)
+
+The navbar has **Watch** and **Theme**. Theme paints the wizard. Watch *is* television.
+
+1. Pick **ComBreakDirect** on Page 1 and actually create a channel on Page 6. `/watch` with no channels is a polite "go make one." `/watch` with ComBreakDirect down is "Broadcast Tower Offline," not a spinner of death.
+2. Open `http://localhost:8081/watch`. Pick a channel. That is `/watch/<number>` — full-bleed video, tiny chrome, Guide link.
+3. Guide is `/watch/<number>/guide`. The picture keeps playing. The skin (Prevue hotel lobby, TiVo Central with the TOOM guy, DirecTV glass, FiOS sidebar, Comcast i-Guide rising from the bottom) lives in an iframe so it can refresh the clock and the weather without reloading the stream.
+4. Guide Provider is a picker on the Watch home. Switch, it sticks.
+5. Theme is `/theme`. TOM 1 Industrial, TOM 2 Absolution (default), TOM 3 Refit, TOM 5 Revival, and a 2001 toonami.com recreation with a real hit counter.
+
+Safari plays HLS (`/hls/<n>/live.m3u8`). Chrome and Firefox play fragmented MP4 (`/video/<n>.mp4`). Both are ffmpeg copy-remuxes of the ComBreakDirect MPEG-TS. Nothing re-encodes. There is no JavaScript player.
+
+Weather and dining on the Prevue skin are optional knobs in `config.py` (`ABSOLUTION_WEATHER_LATLON`, `ABSOLUTION_HOTEL_DINING`). See [Configuration Reference](Configuration-Reference.md). The long version — every theme, every skin, how to add one, why the guide is two documents — is **[Watch.md](Watch.md)**.
+
+TOM’s “Open Web UI” opens the ComBreakDirect tuner page (default `:8083`). To watch in your browser, run Absolution (`python3 main.py --webui`, or use Docker) and open `http://localhost:8081/watch` on the server.
+
 ---
 
 ## Clydes User Guide
 
 **Command**: `python3 main.py --clydes`
 
-Clydes provides a question-based command-line interface for users who prefer terminal interactions.
+Clydes provides a question-based command-line interface for users who prefer terminal interactions. Long-running CommercialBreaker work reports status and progress on a live standard-output line, so it works in ordinary terminals and SSH sessions.
 
 ### Using Clydes
 
@@ -540,6 +562,8 @@ The system looks for commercial break points in this order:
 7. **Enjoy your Toonami marathon!**
 
 ### For Docker Users (Absolution)
+
+**Upgrading?** [Back up and verify your lineup and database](Docker-Setup.md#before-replacing-a-container) before replacing the container, even with `docker compose up`. Keep `/app/working` mounted: both Docker servers use `combreak_direct/channels.json` there by default.
 
 1. **Set up `.env`** file with folder paths
 2. **Run container** or `docker compose up -d`

@@ -6,7 +6,7 @@ import threading
 import time
 import json
 import re
-from queue import Queue
+from queue import Empty, Queue
 import sys
 import webbrowser
 import traceback
@@ -46,7 +46,19 @@ class LogicController():
 
         # Get the message broker singleton
         self.message_broker = get_message_broker()
-        
+        self._closed = threading.Event()
+        self._message_queue = None
+        self._error_queue = None
+        self._message_handler_thread = None
+        self._error_handler_thread = None
+        self._external_error_subscriptions = []
+        self._subscription_lock = threading.Lock()
+        self._cutless_callback_registered = False
+        self._current_operation_thread = None
+        self._operation_queue = Queue()
+        self._error_rate_limiter = {}
+        self.error_manager = get_error_manager()
+
         # UI callback management
         self._ui_callbacks = {
             'status_updates': [],
@@ -60,22 +72,26 @@ class LogicController():
             'new_library_choices': [],
             'operation_state': []
         }
-        
-        self._start_message_handler_thread()
-        
+
         self.plex_servers = []
         self.plex_libraries = []
         self.filter_complete_event = threading.Event()
-        self.filtered_files_for_selection = []  # List to store filtered files for prepopulation
+        self.filtered_files_for_selection = []
 
-        # Register callback for cutless state changes
-        FlagManager.register_cutless_callback(self._on_cutless_change)
-
-        self.error_manager = get_error_manager()
-        self._setup_error_handling()
-        self._current_operation_thread = None
-        self._operation_queue = Queue()
-        self._error_rate_limiter = {}  # For rate limiting repeated errors
+        try:
+            self._start_message_handler_thread()
+            FlagManager.register_cutless_callback(self._on_cutless_change)
+            self._cutless_callback_registered = True
+            self._setup_error_handling()
+        except BaseException:
+            try:
+                self.close()
+            except Exception as cleanup_error:
+                print(
+                    "Error during LogicController cleanup after constructor "
+                    f"failure: {cleanup_error}"
+                )
+            raise
 
     def subscribe_to_status_updates(self, callback: callable):
         """Subscribe to status updates. Callback receives (status_message)"""
@@ -147,61 +163,75 @@ class LogicController():
             #     del self._ui_callbacks[channel]
     
     def _start_message_handler_thread(self):
-        """Internal method to start the thread that routes broker messages to UI callbacks"""
-        handler_thread = threading.Thread(target=self._message_handler_loop, daemon=True)
-        handler_thread.start()
+        """Start the broker-to-UI router with an explicit shutdown boundary."""
+        known_channels = list(self._ui_callbacks.keys())
+        self._message_queue = self.message_broker.subscribe(known_channels)
+        self._message_handler_thread = threading.Thread(
+            target=self._message_handler_loop,
+            name="logic-message-handler",
+            daemon=True,
+        )
+        self._message_handler_thread.start()
 
     def _message_handler_loop(self):
-        """Continuously fetches messages from the broker and routes them to UI callbacks."""
-        # Subscribe to all channels that LogicController manages for UI callbacks
-        known_channels = list(self._ui_callbacks.keys())
-        queue = self.message_broker.subscribe(known_channels)
-        
-        while True:
+        """Fetch broker messages until the controller is closed."""
+        while not self._closed.is_set():
             try:
-                channel, data = queue.get() # Blocks until a message is available
-                
-                # Iterate over a copy of the callbacks list for thread safety
+                channel, data = self._message_queue.get(timeout=0.25)
+            except Empty:
+                continue
+            except Exception as e:
+                if self._closed.is_set():
+                    break
+                print(f"Error in message handler loop: {e}")
+                time.sleep(1)
+                continue
+
+            try:
                 callbacks_to_run = list(self._ui_callbacks.get(channel, []))
-                
                 for callback in callbacks_to_run:
                     try:
-                        # Ensure UI updates are scheduled on the main thread if necessary
-                        # For Remi/Tkinter, this might involve using their respective mechanisms
-                        # For now, direct call. UIs must handle thread safety if needed.
                         callback(data)
                     except Exception as e:
                         print(f"Error in UI callback for channel {channel} with data '{data}': {e}")
-                queue.task_done()
-            except Exception as e:
-                print(f"Error in message handler loop: {e}")
-                # Avoid busy-looping on persistent errors
-                time.sleep(1)
+            finally:
+                self._message_queue.task_done()
 
     def _setup_error_handling(self):
-        """Initialize error message handling"""
+        """Initialize error handling with an explicit shutdown boundary."""
         self._error_queue = self.message_broker.subscribe(['error_messages'])
-        # Start a thread to monitor the error queue
-        error_thread = threading.Thread(target=self._error_handler_loop, daemon=True)
-        error_thread.start()
+        self._error_handler_thread = threading.Thread(
+            target=self._error_handler_loop,
+            name="logic-error-handler",
+            daemon=True,
+        )
+        self._error_handler_thread.start()
 
     def _error_handler_loop(self):
-        """Continuously monitor the error queue and handle messages"""
-        while True:
+        """Monitor error messages until the controller is closed."""
+        while not self._closed.is_set():
             try:
-                channel, error_data = self._error_queue.get()
-                self._handle_error_message(error_data)
-                self._error_queue.task_done()
+                channel, error_data = self._error_queue.get(timeout=0.25)
+            except Empty:
+                continue
             except Exception as e:
+                if self._closed.is_set():
+                    break
                 print(f"Error in error handler loop: {e}")
-                time.sleep(1)  # Avoid busy-looping on persistent errors
+                time.sleep(1)
+                continue
+
+            try:
+                self._handle_error_message(error_data)
+            finally:
+                self._error_queue.task_done()
     
     def _handle_error_message(self, error_data: dict):
         """
         Handle incoming error messages and broadcast them to UIs.
         This ensures all UIs receive error messages in a consistent format.
         
-        For critical errors, attempts to gracefully stop the current operation.
+        For critical errors, waits briefly for the current operation to finish.
         """
         # Check if this is a clear action
         if error_data.get('action') == 'clear':
@@ -241,20 +271,16 @@ class LogicController():
     
     def _handle_critical_error(self, error_data: dict):
         """
-        Handle critical errors by attempting to gracefully stop the current operation.
+        Handle critical errors and wait briefly for the current operation to finish.
         """
         self._broadcast_status_update("Critical error detected!")
         
-        # Stop current operation thread if it exists
+        # Wait for the current operation thread if it exists
         if self._current_operation_thread and self._current_operation_thread.is_alive():
             try:
-                # Signal the thread to stop
                 self._broadcast_status_update("Stopping current operation...")
-                # Note: We can't directly kill the thread, but we can signal it to stop
-                # The thread should check for this signal periodically
-                self._should_stop = True
-                
-                # Wait for thread to finish (with timeout)
+
+                # Wait for natural completion without cancelling the thread.
                 self._current_operation_thread.join(timeout=5)
                 
                 if self._current_operation_thread.is_alive():
@@ -274,7 +300,6 @@ class LogicController():
     
     def _reset_ui_state(self):
         """Reset UI state after a critical error"""
-        self._should_stop = False
         self._current_operation_thread = None
 
     # -------- Advanced Settings: Network Management --------
@@ -347,7 +372,6 @@ class LogicController():
         """
         def operation_wrapper():
             try:
-                self._should_stop = False
                 operation_func(*args, **kwargs)
             except Exception as e:
                 # Log the error and send it through the error system
@@ -364,22 +388,90 @@ class LogicController():
         self._current_operation_thread = threading.Thread(target=operation_wrapper)
         self._current_operation_thread.start()
 
-    def subscribe_to_error_messages(self, callback: callable) -> None:
-        """Subscribe to error messages. Callback receives (error_data)"""
+    def subscribe_to_error_messages(self, callback: callable):
+        """Subscribe to errors and return an idempotent unsubscribe function."""
         queue = self.message_broker.subscribe(['error_messages'])
-        # Start a thread to monitor the error queue
+        stop_event = threading.Event()
+
         def error_handler():
-            while True:
+            while not self._closed.is_set() and not stop_event.is_set():
                 try:
-                    channel, error_data = queue.get()
-                    callback(error_data)
-                    queue.task_done()
+                    channel, error_data = queue.get(timeout=0.25)
+                except Empty:
+                    continue
                 except Exception as e:
+                    if self._closed.is_set() or stop_event.is_set():
+                        break
                     print(f"Error in error handler: {e}")
-                    time.sleep(1)  # Avoid busy-looping on persistent errors
-        
-        error_thread = threading.Thread(target=error_handler, daemon=True)
+                    time.sleep(1)
+                    continue
+
+                try:
+                    callback(error_data)
+                finally:
+                    queue.task_done()
+
+        error_thread = threading.Thread(
+            target=error_handler,
+            name="logic-external-error-handler",
+            daemon=True,
+        )
+        subscription = (queue, stop_event, error_thread)
+        with self._subscription_lock:
+            self._external_error_subscriptions.append(subscription)
         error_thread.start()
+
+        def unsubscribe():
+            stop_event.set()
+            self.message_broker.unsubscribe(queue)
+            with self._subscription_lock:
+                if subscription in self._external_error_subscriptions:
+                    self._external_error_subscriptions.remove(subscription)
+            self._join_controller_thread(error_thread, timeout=1)
+
+        return unsubscribe
+
+    @staticmethod
+    def _join_controller_thread(thread, timeout: float) -> None:
+        """Join a controller thread only after it has actually been started."""
+        if thread is None or thread is threading.current_thread():
+            return
+        if thread.ident is None:
+            return
+        thread.join(timeout=timeout)
+
+    def close(self) -> None:
+        """Release broker subscriptions, callbacks, and controller threads."""
+        if self._closed.is_set():
+            return
+        self._closed.set()
+        if self._cutless_callback_registered:
+            FlagManager.unregister_cutless_callback(self._on_cutless_change)
+            self._cutless_callback_registered = False
+
+        for queue in (self._message_queue, self._error_queue):
+            if queue is not None:
+                self.message_broker.unsubscribe(queue)
+
+        with self._subscription_lock:
+            external_subscriptions = list(self._external_error_subscriptions)
+            self._external_error_subscriptions.clear()
+        for queue, stop_event, _thread in external_subscriptions:
+            stop_event.set()
+            self.message_broker.unsubscribe(queue)
+
+        for callbacks in self._ui_callbacks.values():
+            callbacks.clear()
+
+        threads = [self._message_handler_thread, self._error_handler_thread]
+        threads.extend(thread for _queue, _event, thread in external_subscriptions)
+        for thread in threads:
+            self._join_controller_thread(thread, timeout=1)
+
+        operation_thread = self._current_operation_thread
+        if operation_thread and operation_thread.is_alive():
+            # Wait for natural completion without cancelling the operation thread.
+            self._join_controller_thread(operation_thread, timeout=5)
 
     def clear_error_messages(self) -> None:
         """
@@ -508,6 +600,7 @@ class LogicController():
 
                 # Set platform type to combreakdirect for Docker environments
                 self._set_data("platform_type", "combreakdirect")
+                self._set_data("bump_chain_mode", self.default_bump_chain_mode("combreakdirect"))
 
                 print(f"[DOCKER] Populated folder paths from environment variables")
         except Exception as e:
@@ -756,7 +849,53 @@ class LogicController():
         thread = threading.Thread(target=fetch_libraries_thread)
         thread.start()
 
-    def on_continue_first(self, selected_anime_library, selected_toonami_library, platform_url, platform_type='dizquetv'):
+    # ---- bump chain mode -------------------------------------------------
+    # 'open': every bump once, fewest broken connections.
+    # 'loop': bumps may repeat; one closed loop, zero broken connections.
+    # Default follows the platform: ComBreakDirect channels are infinite and
+    # replay bumps anyway, so they loop; DizqueTV/Tunarr get a finite lineup.
+
+    BUMP_CHAIN_MODES = ('open', 'loop')
+
+    def default_bump_chain_mode(self, platform_type=None):
+        from ToonamiTools.MultiLineup import default_mode_for_platform
+        return default_mode_for_platform(platform_type or self._get_data("platform_type"))
+
+    def bump_chain_mode(self):
+        """Resolved mode: stored value if valid, else the platform default."""
+        stored = self._get_data("bump_chain_mode")
+        if stored in self.BUMP_CHAIN_MODES:
+            return stored
+        return self.default_bump_chain_mode()
+
+    def set_bump_chain_mode(self, mode, platform_type=None, platform_changed=False):
+        """Persist the mode. Unknown values fall back to the platform default.
+        Clears any earlier answer to the broken-connections prompt when the
+        mode or the platform changes: a new setup means a new question."""
+        if mode not in self.BUMP_CHAIN_MODES:
+            mode = self.default_bump_chain_mode(platform_type)
+        previous = self._get_data("bump_chain_mode")
+        self._set_data("bump_chain_mode", mode)
+        if previous != mode or platform_changed:
+            self._set_data("bump_chain_allow_breaks", "")
+        if mode == 'loop' and (platform_type or self._get_data("platform_type")) != 'combreakdirect':
+            self.error_manager.send_warning(
+                source="FrontEndLogic",
+                operation="set_bump_chain_mode",
+                message="Bumps will repeat",
+                details="Loop mode reuses multi-show bumps so every announcement leads into the next one.",
+                suggestion="Choose 'open' if you would rather never hear the same bump twice.",
+            )
+        return mode
+
+    def bump_chain_allow_breaks(self):
+        """None until the user has answered the prompt; then True/False."""
+        stored = self._get_data("bump_chain_allow_breaks")
+        if stored in ('True', 'False'):
+            return stored == 'True'
+        return None
+
+    def on_continue_first(self, selected_anime_library, selected_toonami_library, platform_url, platform_type='dizquetv', bump_chain_mode=None):
         """
         Updated to handle a single platform URL and its type
         """
@@ -798,7 +937,14 @@ class LogicController():
         self._set_data("selected_anime_library", selected_anime_library)
         self._set_data("selected_toonami_library", selected_toonami_library)
         self._set_data("platform_url", platform_url)
+        # Resolve the chain mode *before* platform_type is overwritten: an
+        # explicit choice wins; otherwise keep the stored mode only if the
+        # platform did not change, else fall back to the new platform's default.
+        platform_changed = self._get_data("platform_type") != platform_type
+        if not bump_chain_mode and not platform_changed:
+            bump_chain_mode = self.bump_chain_mode()
         self._set_data("platform_type", platform_type)
+        self.set_bump_chain_mode(bump_chain_mode, platform_type, platform_changed)
         
         # Re-evaluate cutless mode using FlagManager
         FlagManager.evaluate_platform_compatibility(platform_type, platform_url)
@@ -816,7 +962,7 @@ class LogicController():
         self._broadcast_status_update("Idle")
         return True
 
-    def on_continue_second(self, plex_url, plex_token, selected_anime_library, selected_toonami_library, platform_url, platform_type='dizquetv'):
+    def on_continue_second(self, plex_url, plex_token, selected_anime_library, selected_toonami_library, platform_url, platform_type='dizquetv', bump_chain_mode=None):
         # Validate required fields before processing
         missing_fields = []
         
@@ -870,7 +1016,14 @@ class LogicController():
         self._set_data("plex_url", plex_url)
         self._set_data("plex_token", plex_token)
         self._set_data("platform_url", platform_url)
+        # Resolve the chain mode *before* platform_type is overwritten: an
+        # explicit choice wins; otherwise keep the stored mode only if the
+        # platform did not change, else fall back to the new platform's default.
+        platform_changed = self._get_data("platform_type") != platform_type
+        if not bump_chain_mode and not platform_changed:
+            bump_chain_mode = self.bump_chain_mode()
         self._set_data("platform_type", platform_type)
+        self.set_bump_chain_mode(bump_chain_mode, platform_type, platform_changed)
         
         # Re-evaluate cutless mode using FlagManager
         FlagManager.evaluate_platform_compatibility(platform_type, platform_url)
@@ -963,7 +1116,41 @@ class LogicController():
     def on_continue_seventh(self):
         self._broadcast_status_update("Idle")
 
-    def prepare_content(self, display_show_selection):
+    def _build_multilineup(self, display_chain_choice=None):
+        """Multilineup for the resolved mode. In loop mode, if the loop would
+        leave shows out and the user has not answered yet, ask — once — via
+        display_chain_choice, then remember the answer for the postcut pass."""
+        mode = self.bump_chain_mode()
+        allow = self.bump_chain_allow_breaks()
+        if mode == 'loop' and allow is None:
+            probe = ToonamiTools.Multilineup(mode='loop')
+            preview = probe.preview_choice_any()
+            if preview is None:
+                # Nothing to ask yet. Leave the answer unset: post-cut
+                # filtering can create dead ends, and then the safe default
+                # is to play every show rather than silently drop them.
+                return ToonamiTools.Multilineup(mode=mode, allow_breaks=True)
+            if display_chain_choice is None:
+                allow = False
+                self.error_manager.send_warning(
+                    source="FrontEndLogic",
+                    operation="prepare_content",
+                    message="Some shows are left out of the bump loop",
+                    details=f"Not reachable from the loop: {', '.join(preview['excluded_shows'])}",
+                    suggestion="Choose 'open' mode, or re-run preparation from an interface that can ask about broken connections.",
+                )
+            else:
+                self._broadcast_status_update("Waiting for choice...")
+                allow = bool(display_chain_choice(preview))
+            self._set_data("bump_chain_allow_breaks", 'True' if allow else 'False')
+        return ToonamiTools.Multilineup(mode=mode, allow_breaks=bool(allow))
+
+    def prepare_content(self, display_show_selection, display_chain_choice=None):
+        """display_chain_choice(payload) -> bool is called (at most once per
+        database) when loop mode cannot reach every show. It receives the
+        rendered seam preview from Multilineup.preview_choice_any and returns
+        True to append the unreachable shows after the loop with broken
+        connections, False to leave them out. None keeps the shows out."""
         def prepare_content_thread():
             self._set_operation_state(True, "prepare_content")
             try:
@@ -990,7 +1177,6 @@ class LogicController():
                 lineup_prep = ToonamiTools.MediaProcessor(bump_folder)
                 easy_encoder = ToonamiTools.ToonamiEncoder()
                 uncutencoder = ToonamiTools.UncutEncoder()
-                ml = ToonamiTools.Multilineup()
                 merger = ToonamiTools.ShowScheduler(uncut=True)
                 
                 fmaker.run()
@@ -1001,6 +1187,7 @@ class LogicController():
                 self._broadcast_status_update("Preparing uncut lineup...")
                 lineup_prep.run()
                 easy_encoder.encode_and_save()
+                ml = self._build_multilineup(display_chain_choice)
                 ml.reorder_all_tables()
                 uncutencoder.run()
                 
@@ -1155,7 +1342,15 @@ class LogicController():
                 post_cut_filter.run()
 
                 self._broadcast_status_update("Reordering post-cut multi-show bumps...")
-                ml_postcut = ToonamiTools.Multilineup(post_cut=True)
+                # Reuse the answer given at prepare time. If nobody was asked
+                # (the pre-cut loop covered every show) default to playing
+                # every show: a broken connection beats a vanished show.
+                stored_allow = self.bump_chain_allow_breaks()
+                ml_postcut = ToonamiTools.Multilineup(
+                    post_cut=True,
+                    mode=self.bump_chain_mode(),
+                    allow_breaks=True if stored_allow is None else stored_allow,
+                )
                 ml_postcut.reorder_all_tables()
 
                 self._broadcast_status_update("Creating your lineup...")
@@ -1665,7 +1860,7 @@ class LogicController():
         def add_flex_thread():
             self._set_operation_state(True, "add_flex")
             try:
-                flex_injector = ToonamiTools.FlexInjector.DizqueTVManager(
+                flex_injector = ToonamiTools.DizqueTVManager(
                         platform_url=self.platform_url,
                         channel_number=self.channel_number,
                         duration=self.duration,

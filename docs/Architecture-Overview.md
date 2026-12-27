@@ -29,8 +29,9 @@ CommercialBreaker & Toonami Tools is a modular Python application designed to au
 │   GUI Layer     │   Web Layer     │   CLI Layer     │
 │                 │                 │                 │
 │ ┌─────────────┐ │ ┌─────────────┐ │ ┌─────────────┐ │
-│ │ TOM.py      │ │ │Absolution.py│ │ │ clydes.py   │ │
-│ │ (Tkinter)   │ │ │ (REMI/Web)  │ │ │ (Console)   │ │
+│ │ TOM.py      │ │ │absolution/  │ │ │ clydes.py   │ │
+│ │ (Tkinter)   │ │ │(WebRuntime) │ │ │ (Console)   │ │
+│ │             │ │ │ + /watch TV │ │ │             │ │
 │ └─────────────┘ │ └─────────────┘ │ └─────────────┘ │
 └─────────┬───────┴─────────┬───────┴─────────┬───────┘
           │                 │                 │
@@ -40,7 +41,7 @@ CommercialBreaker & Toonami Tools is a modular Python application designed to au
 │               FrontEndLogic.py (Orchestrator API)           │
 ├─────────────────────────────────────────────────────────────┤
 │ • LogicController class - Central API for all UIs           │           
-│ • State management via SQLite database via DataManager      │
+│ • State management via SQLite database via DatabaseManager  │
 │ • Threading for background operations                       │
 └─────────────────────────────────────────────────────────────┘           
         │    │  ▲          │    ▲
@@ -105,6 +106,19 @@ CommercialBreaker & Toonami Tools is a modular Python application designed to au
 └─────────────────┴─────────────────────┴───────────────────────┘
 ```
 
+### Production Runtime Foundation
+
+CommercialBreaker has no third-party Python production packages. The runtime stays inside the standard library and project-owned modules:
+
+- `API/utils/WebRuntime.py` provides route dispatch, request contexts, signed sessions, static-file responses, and threaded streaming for Absolution and ComBreakDirect. Session cookies are `HttpOnly`, scoped to `/`, and signed with a secret generated per process. They carry no `Max-Age` or `Expires`, so a session lasts until the browser closes it, and every server restart invalidates all outstanding sessions.
+- `API/utils/ProcessManager.py` performs best-effort descendant cleanup with `/proc` on Linux, Toolhelp32 through `ctypes` on Windows, and the system process table on other POSIX platforms. Cleanup is leaf-first: each descendant is asked to terminate, given a two-second grace period, and then forced if it survives. TOM runs this on exit, so a descendant that ignores the request can hold the window open for that grace period, and no helper launched from TOM outlives TOM.
+- `API/utils/TextUtils.py` provides deterministic `ascii_fold` normalization for matching and database keys.
+- `GUI/theme.py` owns TOM's dark and light `tkinter`/`ttk` themes.
+- TOM background mode uses normal Tk minimization, leaving the window in the taskbar on Windows/Linux or the Dock on macOS.
+- Clydes reports live progress on a standard-output status line.
+
+This does not make the application tool-free: FFmpeg/FFprobe handle media work, and the project HTTP client invokes system curl through `subprocess`.
+
 ### Plex Integration
 
 CommercialBreaker includes a Plex client implementation located in `API/utils/`:
@@ -135,14 +149,15 @@ Plex Client Architecture
                     ▼
          ┌────────────────────────┐
          │   CurlHttpClient       │
-         │   (ToonamiTools/)      │
-         │  • HTTP operations     │
+         │   (API/utils/          │
+         │    NetworkUtils.py)    │
+         │  • curl subprocess     │
          │  • Stdlib based        │
          └────────────────────────┘
 ```
 
 **Key Benefits**:
-- **Minimal Dependencies**: Uses Python stdlib `urllib` and `CurlHttpClient`
+- **No Third-Party Python Production Packages**: Uses Python stdlib `urllib` and the project-owned `CurlHttpClient` (which invokes system curl)
 - **Connection Reliability**: Automatically tries all available server URLs
 - **Lightweight**: Only implements features actually used by CommercialBreaker
 - **Stability**: Direct control over Plex API interactions
@@ -250,7 +265,7 @@ The **S.A.R.A. (System Analysis and Reporting Assistant)** validation system pro
 - Groups related issues to prevent overwhelming users
 - Three consolidation strategies:
   1. Version-based (e.g., "Version 2: missing data, Version 3: invalid timestamps")
-  2. List-items (e.g., "3 folder issues: • ANIME_FOLDER missing • BUMPS_FOLDER missing • ...")
+  2. List-items (e.g., "3 folder issues: • anime_folder missing • bump_folder missing • ...")
   3. Generic numbered list for other multi-issue scenarios
 
 **Mode Detection:**
@@ -431,7 +446,7 @@ ComBreakDirect is an optional self-contained streaming server using Studio → F
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
-│   ComBreakDirect Server (Flask + Studio + BroadcastTower)       │
+│ ComBreakDirect Server (WebRuntime + Studio + BroadcastTower)    │
 │                        Port 8083                                 │
 │                                                                  │
 │  ┌──────────────────────────────────────────────────────────┐   │
@@ -505,7 +520,7 @@ ComBreakDirect is an optional self-contained streaming server using Studio → F
 **Integration Points**:
 - `ComBreakToComBreakDirect` - Pushes cutless lineup to server via REST API; sets `infinite=True` + `infinite_meta` on the payload for ComBreakDirect channels
 - `LogicController._ensure_combreakdirect_server()` - Auto-starts server
-- Flask REST API for channel management and streaming
+- Project-owned `WebRuntime` REST API for channel management and streaming
 - HDHomeRun discovery for Plex DVR integration
 - WebUI served at root path for easy access
 - `config.INFINITE_EXTEND_LEAD_MS` - Tunable lead time (default 10 800 000 ms = 3h) for when the LineupExtender fires ahead of channel end

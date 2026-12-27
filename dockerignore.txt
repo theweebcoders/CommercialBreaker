@@ -12,16 +12,8 @@ __pycache__
 env
 pip-log.txt
 pip-delete-this-directory.txt
-.tox
-.coverage
-.coverage.*
 .cache
-nosetests.xml
-coverage.xml
-*.cover
 *.log
-.pytest_cache
-.mypy_cache
 
 # Virtual environment
 venv

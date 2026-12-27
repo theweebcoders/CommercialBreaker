@@ -2,12 +2,102 @@
 
 Complete guide for running CommercialBreaker & Toonami Tools in Docker containers.
 
+**Already have a container?** [Save and verify its state first](#before-replacing-a-container). The quick start is for new installs.
+
+## Before replacing a container
+
+Do this **before** `docker compose up` (even without `--build` or `--force-recreate`), `down`, `docker rm`, changing mounts or letting an updater replace the container. An old server can keep its entire lineup in the writable layer, even with `/data` mounted. A new container cannot recover that layer. Adding an empty bind over it is not a backup.
+
+**Find the original.** Use a fresh Bash shell on the Docker host. From the original Compose project run `old=$(docker compose ps -a -q commercialbreaker)`. For standalone use `docker ps -a` and set `old=commercialbreaker` (or the actual name/ID). Confirm exactly one matching container, its mounts and the path the server opened:
+
+```bash
+docker inspect -f '{{.Name}} auto-remove={{.HostConfig.AutoRemove}} mounts={{json .Mounts}}' "$old"
+docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$old" | grep -E '^(CBDIRECT_(DATA_ROOT|STORAGE_PATH)|DB_(DIR|PATH))='
+docker logs "$old" 2>&1 | grep 'Ready with storage:'
+```
+
+Check any custom `config.py` too. For a running container, inventory the database and possible lineups:
+
+```bash
+docker exec -w /app "$old" python3 -c 'import config, pathlib
+for path in (config.DATABASE_PATH, config.CBDIRECT_STORAGE_PATH,
+             "/app/combreak_direct_data/channels.json", "/app/working/combreak_direct/channels.json"):
+    print(path, "present" if pathlib.Path(path).is_file() else "not found")'
+```
+
+**Freeze writes without removing the container.** If `auto-remove=true` (`--rm`), **do not stop it**: use `docker pause "$old"` so the container and its anonymous volumes are not removed. Otherwise use `docker stop "$old"` unless already stopped. Confirm `docker inspect -f '{{.State.Status}}' "$old"` says `exited` or `paused`. If you cannot freeze or copy it, stop the upgrade.
+
+**Copy to a new backup outside the project and mounts.** Run each applicable copy, including both lineups if present. For a stopped container without an inventory, try both. Only a confirmed missing file is optional. Copy any custom storage file separately as `custom.json`. Use the actual database path (Compose normally uses `/data/Toonami.db`; standalone can use `/app/Toonami.db`).
+
+```bash
+backup=$(mktemp -d "$HOME/commercialbreaker-backup.XXXXXXXX") || exit 1
+echo "$backup"
+docker cp "$old:/app/combreak_direct_data/channels.json" "$backup/legacy.json"
+docker cp "$old:/app/working/combreak_direct/channels.json" "$backup/working.json"
+# For a custom path, substitute its absolute container path:
+# docker cp "$old:/actual/path/to/lineup.json" "$backup/custom.json"
+db=/data/Toonami.db  # change to the actual path first
+mkdir "$backup/db" && docker cp "$old:$db" "$backup/db/" || exit 1
+# Keep any SQLite sidecars alongside it. Only skip files confirmed absent.
+for suffix in -wal -shm -journal; do docker cp "$old:$db$suffix" "$backup/db/"; done
+```
+
+**Verify the backup.** Check that every file from the inventory is present and that the channel numbers and program counts match. Only if you have never created any channels, omit the missing-lineup check below. If a lineup is missing, a copy failed, the database is wrong, or two lineups differ, keep the original intact. Investigate the paths and compare the backups before choosing one. Do not guess from timestamps or merge the files blindly.
+
+```bash
+python3 - "$backup" "${db##*/}" <<'PY'
+import json, pathlib, shutil, sqlite3, sys, tempfile
+backup = pathlib.Path(sys.argv[1])
+lineups = list(backup.glob("*.json"))
+if not lineups:
+    raise SystemExit("Missing lineup backup")
+for path in lineups:
+    channels = json.loads(path.read_text())["channels"]
+    print(path.name, {n: len(ch["programs"]) for n, ch in channels.items()})
+# Check a disposable copy so recovery cannot change the backup.
+with tempfile.TemporaryDirectory() as tmp:
+    folder = shutil.copytree(backup / "db", pathlib.Path(tmp) / "db")
+    db = folder / sys.argv[2]
+    if not db.is_file() or not db.stat().st_size:
+        raise SystemExit("Missing or empty database")
+    conn = sqlite3.connect(db)
+    result = conn.execute("PRAGMA integrity_check").fetchall()
+    conn.close()
+    if result != [("ok",)]:
+        raise SystemExit(f"Database check failed: {result}")
+    print("Database check: ok")
+PY
+```
+
+**Only proceed after `Database check: ok` and the expected lineup inventory.**
+
+**Put the chosen lineup on persistent storage.** If it already lives on a directory bind or named volume, reuse that exact mount. For a bind, run `cmp "$backup/legacy.json" /actual/host/path/channels.json` (substitute the matching backup and host path); a nonzero exit means stop. For a named volume, confirm the same volume name and container path in the replacement configuration. Keep an existing `/app/combreak_direct_data` bind if it holds the chosen file.
+
+For a lineup in the writable layer or an anonymous volume, copy to the **host** directory you will mount at `/app/working` (`WORKING_FOLDER_PATH`, default `./data/working` relative to the Compose file). Set these paths first. This example refuses to overwrite an existing file and compares the result byte for byte:
+
+```bash
+working="/absolute/path/to/your/Working"
+chosen="$backup/legacy.json"  # or working.json or custom.json
+target="$working/combreak_direct/channels.json"
+mkdir -p "$working/combreak_direct" && cp -n "$chosen" "$target" && cmp "$chosen" "$target" && echo 'Lineup verified'
+```
+
+If the copy did not print `Lineup verified`, **do not replace the container**. Use an unused filename in the mounted directory if another file must stay there.
+
+Update any old `CBDIRECT_STORAGE_PATH` or `CBDIRECT_DATA_ROOT` override to point to the restored location. If using a custom filename or both default locations hold lineups, explicitly select the file: for example, `-e CBDIRECT_STORAGE_PATH=/app/working/combreak_direct/channels.json` with `docker run`, or the equivalent under the Compose service's `environment`. Mount the directory, not just the JSON file: saves replace the file atomically. If you have never created a channel there is no lineup to copy.
+
+Keep the same database and media mounts. If SQLite is in the writable layer or an anonymous volume, copy the verified DB folder to a **new** host directory (`dest="/absolute/new/database"; mkdir "$dest" && cp -R "$backup/db/." "$dest/" && diff -r "$backup/db" "$dest"`), bind it at `/data` and set `DB_DIR=/data` and `DB_PATH=/data/Toonami.db` (match the filename).
+
+Compare the host sources, container paths and overrides in `docker compose config` or your new `docker run` arguments against your inventory and verified destinations. Confirm the storage directory is mounted read/write and the container user can create and rename files in it. Do not rely on anonymous volumes being reattached. Only after verification proceed to [Updating](#updating).
+
 ## Quick Start
 
 ### Option 1: Pre-built Image (Recommended)
 
 ```bash
 docker run -p 8081:8081 -p 8083:8083 \
+  -v "/path/to/your/Database:/data" \
+  -e DB_DIR=/data -e DB_PATH=/data/Toonami.db \
   -v "/path/to/your/Anime:/app/anime" \
   -v "/path/to/your/Bumps:/app/bump" \
   -v "/path/to/your/SpecialBumps:/app/special_bump" \
@@ -22,8 +112,7 @@ docker run -p 8081:8081 -p 8083:8083 \
 ```bash
 git clone https://github.com/theweebcoders/CommercialBreaker.git
 cd CommercialBreaker
-cp example.env .env
-# Edit .env with your paths
+# Replace the .env placeholders with your host paths. Set DB_FOLDER_PATH too if needed.
 docker compose up -d
 ```
 
@@ -31,29 +120,46 @@ docker compose up -d
 
 ## Environment Configuration
 
-### Required .env File
+Two columns. Do not mix them up. We have watched people set `BUMPS_FOLDER` and then wonder why the lineup is empty.
 
-Create `.env` in the project root:
+**Host-side compose variables** (what you put in `.env` next to `docker-compose.yml` so compose can bind-mount):
 
 ```bash
-# Required folder paths (absolute paths recommended)
-ANIME_FOLDER=/path/to/your/anime
-BUMPS_FOLDER=/path/to/your/bumps
-SPECIAL_BUMPS_FOLDER=/path/to/your/special_bumps
-WORKING_FOLDER=/path/to/your/working
-COMMERCIAL_FOLDER=/path/to/your/commercials  # For ComBreakDirect pre-rendered breaks
-
-# Optional database configuration
-DB_FOLDER_PATH=/path/to/your/database        # For database persistence across container restarts
-DB_DIR=/data                                 # Internal database directory
-DB_PATH=/data/Toonami.db                      # Internal database path (usually don't need to change)
+ANIME_FOLDER_PATH=/path/to/your/anime
+BUMP_FOLDER_PATH=/path/to/your/bumps
+SPECIAL_BUMP_FOLDER_PATH=/path/to/your/special_bumps
+WORKING_FOLDER_PATH=/path/to/your/working
+COMMERCIAL_FOLDER_PATH=/path/to/your/commercials
+DB_FOLDER_PATH=/path/to/your/database
 ```
 
+The GitHub `.env` contains five placeholder paths. Replace those with your host paths or remove entries to use the defaults. Add `DB_FOLDER_PATH` to choose a different database directory. For unset variables, Compose defaults to `./data/anime`, `./data/bump`, `./data/special_bump`, `./data/working`, `./data/commercials`, and `./data/database`. There is no `example.env` in the repo. The checked-in `docker-compose.yml` *is* the example.
+
+**In-container env vars** (what Python actually `os.getenv`s — already set by the Dockerfile / compose `environment:` block):
+
+```bash
+ANIME_FOLDER=/app/anime
+BUMP_FOLDER=/app/bump
+SPECIAL_BUMP_FOLDER=/app/special_bump
+WORKING_FOLDER=/app/working
+COMMERCIAL_FOLDER=/app/commercials
+DB_DIR=/data
+DB_PATH=/data/Toonami.db
+CUTLESS=true
+CBDIRECT_HOST=0.0.0.0          # optional override
+CBDIRECT_PORT=8083             # optional override
+INFINITE_EXTEND_LEAD_MS=10800000
+```
+
+`AutoDockerFolders.py` copies the in-container folder vars into SQLite `app_data` at boot so Absolution does not ask you to browse. Plural names (`BUMPS_FOLDER`, `SPECIAL_BUMPS_FOLDER`) are not read.
+
 **Database Configuration**:
-- `DB_FOLDER_PATH`: Recommended for database persistence across container restarts
-- `DB_DIR`: Internal database directory (defaults to `/data`)
-- `DB_PATH`: Internal database path (defaults to `/data/Toonami.db`)
-- `_pre_rendered_breaks` folder: Auto-created for ComBreakDirect, prevents startup race conditions
+- `DB_FOLDER_PATH`: compose bind of the host folder onto `/data`. Persistence. Use it.
+- `DB_DIR` / `DB_PATH`: what `config.py` reads inside the container
+- `_pre_rendered_breaks` is created under `COMMERCIAL_FOLDER` at boot so ComBreakDirect does not race itself
+- `channels.json` lives on the working mount by default. See [ComBreakDirect Channel Persistence](#combreakdirect-channel-persistence).
+
+Full knob-by-knob: [Configuration Reference](Configuration-Reference.md).
 
 ### Path Requirements
 
@@ -66,10 +172,10 @@ DB_PATH=/data/Toonami.db                      # Internal database path (usually 
 **Example structure**:
 ```
 /media/anime/
-├── Shows/              # → ANIME_FOLDER
-├── Bumps/              # → BUMPS_FOLDER
-├── SpecialBumps/       # → SPECIAL_BUMPS_FOLDER
-└── Working/            # → WORKING_FOLDER
+├── Shows/              # → ANIME_FOLDER_PATH  →  /app/anime
+├── Bumps/              # → BUMP_FOLDER_PATH   →  /app/bump
+├── SpecialBumps/       # → SPECIAL_BUMP_FOLDER_PATH → /app/special_bump
+└── Working/            # → WORKING_FOLDER_PATH → /app/working
 ```
 
 ---
@@ -78,43 +184,53 @@ DB_PATH=/data/Toonami.db                      # Internal database path (usually 
 
 ### Full docker-compose.yml
 
-```yaml
-version: '3.8'
+The file in the repo is smaller than this. This block is a worked example if you want DizqueTV/Plex in the same compose and a healthcheck; it is not a promise that we ship all of it. The bind-mount *names* below match the checked-in compose (`ANIME_FOLDER_PATH` → `/app/anime`, and so on).
 
+```yaml
 services:
   commercialbreaker:
-    build: .
+    build:
+      context: .
+      dockerfile: Dockerfile
     # Or use pre-built image:
     # image: tim000x3/commercial-breaker:latest
     container_name: commercialbreaker
     ports:
-      - "8081:8081"                 # WebUI (Absolution)
-      - "8083:8083"                 # ComBreakDirect streaming server
+      - "8081:8081"                 # Absolution
+      - "8083:8083"                 # ComBreakDirect
     volumes:
-      - "${ANIME_FOLDER}:/app/anime"
-      - "${BUMPS_FOLDER}:/app/bump"
-      - "${SPECIAL_BUMPS_FOLDER}:/app/special_bump"
-      - "${WORKING_FOLDER}:/app/working"
-      - "${COMMERCIAL_FOLDER}:/app/commercials"  # Pre-rendered commercial breaks
-      - "./data:/data"               # Database persistence
-      - "./logs:/app/logs"           # Log persistence
+      - type: bind
+        source: ${DB_FOLDER_PATH:-./data/database}
+        target: /data
+      - type: bind
+        source: ${ANIME_FOLDER_PATH:-./data/anime}
+        target: /app/anime
+      - type: bind
+        source: ${BUMP_FOLDER_PATH:-./data/bump}
+        target: /app/bump
+      - type: bind
+        source: ${SPECIAL_BUMP_FOLDER_PATH:-./data/special_bump}
+        target: /app/special_bump
+      - type: bind
+        source: ${WORKING_FOLDER_PATH:-./data/working}
+        target: /app/working
+      - type: bind
+        source: ${COMMERCIAL_FOLDER_PATH:-./data/commercials}
+        target: /app/commercials
     environment:
       - ANIME_FOLDER=/app/anime
-      - BUMPS_FOLDER=/app/bump
-      - SPECIAL_BUMPS_FOLDER=/app/special_bump
+      - BUMP_FOLDER=/app/bump
+      - SPECIAL_BUMP_FOLDER=/app/special_bump
       - WORKING_FOLDER=/app/working
       - COMMERCIAL_FOLDER=/app/commercials
       - DB_DIR=/data
       - DB_PATH=/data/Toonami.db
-      - LOG_LEVEL=INFO
-      - CBDIRECT_HOST=0.0.0.0       # ComBreakDirect bind address
-      - CBDIRECT_PORT=8083          # ComBreakDirect port
+      - CUTLESS=true
+      - CBDIRECT_HOST=0.0.0.0
+      - CBDIRECT_PORT=8083
+      - CBDIRECT_DATA_ROOT=${CBDIRECT_DATA_ROOT:-}
+      - CBDIRECT_STORAGE_PATH=${CBDIRECT_STORAGE_PATH:-}
     restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8081"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
 
   # Optional: Include DizqueTV
   dizquetv:
@@ -124,8 +240,8 @@ services:
       - "8000:8000"
     volumes:
       - "./dizquetv-config:/home/node/app/.dizquetv"
-      - "${ANIME_FOLDER}:/media/anime:ro"
-      - "${BUMPS_FOLDER}:/media/bumps:ro"
+      - "${ANIME_FOLDER_PATH:-./data/anime}:/media/anime:ro"
+      - "${BUMP_FOLDER_PATH:-./data/bump}:/media/bumps:ro"
     restart: unless-stopped
 
   # Optional: Include Plex
@@ -136,31 +252,43 @@ services:
       - "32400:32400"
     volumes:
       - "./plex-config:/config"
-      - "${ANIME_FOLDER}:/media/anime:ro"
+      - "${ANIME_FOLDER_PATH:-./data/anime}:/media/anime:ro"
     environment:
       - PLEX_CLAIM=your-claim-token
     restart: unless-stopped
 ```
 
+Keep the working bind across updates. If your own Compose file uses `CBDIRECT_DATA_PATH` for a legacy bind, [verify its contents before changing it](#before-replacing-a-container).
+
 ### Minimal Setup
 
-For just CommercialBreaker:
+For just CommercialBreaker, the checked-in compose is already the minimal setup. Publish 8083 if you want ComBreakDirect:
 
 ```yaml
-version: '3.8'
-
 services:
   commercialbreaker:
     image: tim000x3/commercial-breaker:latest
-    container_name: commercialbreaker
     ports:
       - "8081:8081"
+      - "8083:8083"
     environment:
       - ANIME_FOLDER=/app/anime
-      - BUMPS_FOLDER=/app/bump
-      - SPECIAL_BUMPS_FOLDER=/app/special_bump
+      - BUMP_FOLDER=/app/bump
+      - SPECIAL_BUMP_FOLDER=/app/special_bump
       - WORKING_FOLDER=/app/working
-    restart: unless-stopped
+      - COMMERCIAL_FOLDER=/app/commercials
+      - DB_DIR=/data
+      - DB_PATH=/data/Toonami.db
+      - CUTLESS=true
+      - CBDIRECT_DATA_ROOT=${CBDIRECT_DATA_ROOT:-}
+      - CBDIRECT_STORAGE_PATH=${CBDIRECT_STORAGE_PATH:-}
+    volumes:
+      - ${ANIME_FOLDER_PATH:-./data/anime}:/app/anime
+      - ${BUMP_FOLDER_PATH:-./data/bump}:/app/bump
+      - ${SPECIAL_BUMP_FOLDER_PATH:-./data/special_bump}:/app/special_bump
+      - ${WORKING_FOLDER_PATH:-./data/working}:/app/working
+      - ${COMMERCIAL_FOLDER_PATH:-./data/commercials}:/app/commercials
+      - ${DB_FOLDER_PATH:-./data/database}:/data
 ```
 
 ---
@@ -168,6 +296,8 @@ services:
 ## Container Management
 
 ### Starting Services
+
+For an existing installation, [back up and verify first](#before-replacing-a-container). To resume a stopped container without recreating it, use `docker compose start`.
 
 ```bash
 # Start all services
@@ -185,29 +315,23 @@ docker compose ps
 
 ### Updating
 
+[Back up and verify first](#before-replacing-a-container), including before an ordinary `up`. Then use the command for **your** install:
+
 ```bash
-# Pull latest image
-docker compose pull
+# Packaged Compose (local build): update the source checkout first, keeping your .env
+docker compose up -d --build commercialbreaker
 
-# Restart with new image
-docker compose up -d --force-recreate
-
-# Clean up old images
-docker image prune
+# OR: Compose with an image instead of build
+docker compose pull commercialbreaker && docker compose up -d commercialbreaker
 ```
+
+For standalone, pull the desired image and repeat your `docker run` with the verified mounts, settings and a different name such as `--name commercialbreaker-next`. Keep the original stopped. If it is paused with `--rm`, unpausing and stopping it **removes it**; do that only after all backups and restored files are verified and before reusing ports or mounts.
+
+Check `docker compose logs commercialbreaker` or `docker logs commercialbreaker-next` for `Ready with storage:` and the expected path. Confirm your channels at `http://localhost:8083/lineup.json` and check playback. A visible lineup alone does not prove the directory is writable. Check the logs for `Error saving channels` and verify the file on the mount after your next channel edit. If anything is missing, stop the replacement and check its mounts and overrides before creating channels. Retain the backups for recovery.
 
 ### Stopping Services
 
-```bash
-# Stop all services
-docker compose down
-
-# Stop and remove volumes (careful!)
-docker compose down -v
-
-# Force stop
-docker compose kill
-```
+Use `docker compose stop` to stop without removing containers and `docker compose start` to resume. For standalone without `--rm`, use `docker stop` and `docker start` with the container name. `down` removes containers; `down -v` can also delete volumes.
 
 ---
 
@@ -217,43 +341,23 @@ docker compose kill
 
 ```yaml
 volumes:
-  - "${ANIME_FOLDER}:/app/anime"        # Anime collection
-  - "${BUMPS_FOLDER}:/app/bump"         # Toonami bumps and transitions
-  - "${SPECIAL_BUMPS_FOLDER}:/app/special_bump"  # Music videos, extras
-  - "${WORKING_FOLDER}:/app/working"    # Processing workspace (read/write)
-  - "${COMMERCIAL_FOLDER}:/app/commercials"  # Pre-rendered commercial breaks (ComBreakDirect)
+  - "${ANIME_FOLDER_PATH}:/app/anime"        # Anime collection
+  - "${BUMP_FOLDER_PATH}:/app/bump"          # Toonami bumps and transitions
+  - "${SPECIAL_BUMP_FOLDER_PATH}:/app/special_bump"  # Music videos, extras
+  - "${WORKING_FOLDER_PATH}:/app/working"    # Processing workspace (read/write)
+  - "${COMMERCIAL_FOLDER_PATH}:/app/commercials"  # Pre-rendered commercial breaks
+  - "${DB_FOLDER_PATH}:/data"                # {network}.db
 ```
 
 ### Data Persistence
 
-```yaml
-volumes:
-  - "./data:/app/data"                  # Database and configuration
-  - "./logs:/app/logs"                  # Application logs
-  - "./cache:/app/cache"                # API response cache
-```
+Packaged Compose binds `DB_FOLDER_PATH` to `/data` and sets `DB_PATH=/data/Toonami.db`. The standalone example sets the same path explicitly. The image alone defaults to `{network}.db` beside `config.py`. Application logs go to stdout.
 
 ### ComBreakDirect Channel Persistence
 
-ComBreakDirect's channel state lives in `channels.json`. The path depends on which process is hosting CBD in your container:
+`run_server.py` and the Absolution fallback share `/app/working/combreak_direct/channels.json`. Keep `/app/working` writable and persistent; `combreak_direct` is **not scratch space**. With no overrides, a lineup present only at `/app/combreak_direct_data/channels.json` stays in use there. Two distinct stores stop startup until you select one. Nothing is moved or merged.
 
-- **`run_server.py` subprocess** (launched by `start.sh` — the canonical Docker CBD instance): writes to `/app/combreak_direct_data/channels.json` because it doesn't pass `--docker` in `sys.argv`. This path is in the **container's writable layer**, NOT a bind-mounted volume, so a `docker compose down` + `up` cycle wipes it.
-- **Absolution thread fallback** (`_ensure_combreakdirect_server` inside `main.py --webui --docker`): writes to `/app/working/combreak_direct/channels.json`, which IS bind-mounted via `${WORKING_FOLDER}:/app/working` and survives container recreate.
-
-Because ComBreakDirect channels are infinite by default — the `LineupExtender` watchdog keeps them growing forever — losing `channels.json` means losing the entire built-up infinite lineup (potentially weeks or months of accumulated extension history). If you plan to do `docker compose down` for any reason, **back up `channels.json` first**:
-
-```bash
-docker exec commercialbreaker cp /app/combreak_direct_data/channels.json /app/working/channels-backup.json
-# Or via the bind-mounted working folder:
-cp "${WORKING_FOLDER}/channels-backup.json" /some/safe/place/
-```
-
-The cleaner long-term fix is to add an explicit bind mount for `/app/combreak_direct_data` in your compose so the subprocess's storage is also persisted:
-
-```yaml
-volumes:
-  - "./cbdirect_state:/app/combreak_direct_data"  # Persist subprocess channels.json
-```
+`CBDIRECT_STORAGE_PATH` selects a file; `CBDIRECT_DATA_ROOT` selects a directory with `channels.json` underneath. The file override wins. These are **container** paths, and packaged Compose passes them through if set. Bind their parent storage too. [Verify existing state before any replacement](#before-replacing-a-container).
 
 ### Infinite Channel Background Activity
 
@@ -367,9 +471,9 @@ services:
 
 ```yaml
 volumes:
-  - "${ANIME_FOLDER}:/app/anime:ro"     # Read-only anime
-  - "${BUMPS_FOLDER}:/app/bump:ro"      # Read-only bumps
-  - "${WORKING_FOLDER}:/app/working:rw" # Read-write working
+  - "${ANIME_FOLDER_PATH}:/app/anime:ro"     # Read-only anime
+  - "${BUMP_FOLDER_PATH}:/app/bump:ro"       # Read-only bumps
+  - "${WORKING_FOLDER_PATH}:/app/working:rw" # Read-write working
 ```
 
 ---
@@ -508,7 +612,7 @@ docker exec -it commercialbreaker /bin/bash
 
 # Run temporary debug container
 docker run --rm -it \
-  -v "${ANIME_FOLDER}:/app/anime" \
+  -v "${ANIME_FOLDER_PATH}:/app/anime" \
   tim000x3/commercial-breaker:latest \
   /bin/bash
 ```
@@ -517,38 +621,7 @@ docker run --rm -it \
 
 ## Backup and Recovery
 
-### Database Backup
-
-```bash
-# Backup database
-docker cp commercialbreaker:/app/data/Toonami.db ./backup/
-
-# Automated backup script
-#!/bin/bash
-DATE=$(date +%Y%m%d_%H%M%S)
-docker cp commercialbreaker:/app/data/Toonami.db ./backups/Toonami_${DATE}.db
-```
-
-### Configuration Backup
-
-```bash
-# Backup entire configuration
-tar -czf commercialbreaker_config_$(date +%Y%m%d).tar.gz \
-  .env docker-compose.yml data/ logs/
-```
-
-### Recovery
-
-```bash
-# Stop container
-docker compose down
-
-# Restore database
-cp ./backup/Toonami.db ./data/
-
-# Restart
-docker compose up -d
-```
+Follow [the backup and verification steps](#before-replacing-a-container) for both the database and channel state. Save your Compose file, `.env` and custom settings privately too. To recover, keep the current container stopped, restore verified copies into separate, unused host directories and point the mounts there. Preserve media paths. Follow [Updating](#updating) to check the restored lineup before retiring any backup.
 
 ---
 
@@ -601,7 +674,6 @@ services:
       - "8081:8081"
       - "5678:5678"                     # Debug port
     environment:
-      - FLASK_ENV=development
       - DEBUG=true
 ```
 

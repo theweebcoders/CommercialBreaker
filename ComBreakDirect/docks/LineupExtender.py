@@ -216,10 +216,14 @@ class LineupExtender:
             return
 
         if not new_programs:
-            self._disable(
+            # Empty chunk: a transient state (cursor drift, table rebuilt
+            # mid-run) more often than a dead pool. Count it as a failure and
+            # retry; MAX_CONSECUTIVE_FAILURES still disables a truly dead one.
+            self._bump_failures(
                 channel_data,
                 "ShowScheduler produced no new programs to extend with",
             )
+            self._schedule_next(delay_override_ms=self.RETRY_AFTER_FAILURE_MS)
             return
 
         # Race check: channel may have been deleted during the build.

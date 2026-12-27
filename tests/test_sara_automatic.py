@@ -1,44 +1,117 @@
-import pytest
+import builtins
+import importlib
 import os
-import threading
-import json
-import sys
-import time
 import random
+import re
 import shutil
 import sqlite3
-import re
+import sys
+import tempfile
+import threading
+import time
+import unittest
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
-test_db_dir = str(Path(__file__).parent.resolve())
-os.environ["DB_DIR"] = test_db_dir
-os.environ["DB_PATH"] = str(Path(test_db_dir) / "test_toonami.db")
+from tests.conftest import materialize_fixture_dirs
 
-from API import LogicController
-from ComBreak import CommercialBreakerLogic
 
-class TestSaraAutomatic:
-    """S.A.R.A. Test Framework - Tests the entire workflow as a pytest class"""
-    
-    @pytest.fixture(autouse=True)
-    def setup_sara(self, fixture_dirs):
-        """Set up S.A.R.A. for testing with fixture directories"""
-        self.anime_dir, self.bumps_dir, self.working_dir = fixture_dirs
-        # Clean up any existing test database
-        test_db_path = Path(os.environ["DB_PATH"])
-        timestamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
-        if test_db_path.exists():
-            sys.stdout.write(f"[{timestamp} S.A.R.A. Transmission] Removing existing test database at {test_db_path}\n")
-            sys.stdout.flush()
-            test_db_path.unlink()
-        else:
-            sys.stdout.write(f"[{timestamp} S.A.R.A. Transmission] No test database found at {test_db_path}, nothing to remove\n")
-            sys.stdout.flush()
+
+
+# Keep flaky-by-construction network dependencies out of the default unit-test gate.
+@unittest.skipUnless(
+    os.environ.get("CB_RUN_E2E") == "1",
+    "End-to-end workflow test requires external network access (DNS plus Wikipedia) "
+    "and materializes a ~70k-path fixture; set CB_RUN_E2E=1 to run it.",
+)
+class TestSaraAutomatic(unittest.TestCase):
+    """Exercise the complete S.A.R.A. workflow with isolated test state."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._class_resources_cleaned = False
+        cls.fixture_root = tempfile.TemporaryDirectory(prefix="sara-fixture-")
+        cls.test_db_path = Path(cls.fixture_root.name) / "test_toonami.db"
+        cls.addClassCleanup(cls._cleanup_class_resources)
+        cls.fixture_dirs = materialize_fixture_dirs(Path(cls.fixture_root.name))
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            cls._cleanup_class_resources()
+        finally:
+            super().tearDownClass()
+
+    @classmethod
+    def _cleanup_class_resources(cls):
+        """Release session-equivalent files and restore database globals."""
+        if cls._class_resources_cleaned:
+            return
+
+        cleanup_failures = []
+        db_manager = None
+        try:
+            from API.utils.DatabaseManager import get_db_manager
+
+            db_manager = get_db_manager()
+            db_manager.close_all_connections()
+        except BaseException as exc:
+            cleanup_failures.append(exc)
+
+        try:
+            cls.fixture_root.cleanup()
+        except BaseException as exc:
+            cleanup_failures.append(exc)
+
+        cls._class_resources_cleaned = True
+        if cleanup_failures:
+            raise cleanup_failures[0]
+
+    def setUp(self):
+        """Set up isolated controller, database, and print state per test."""
+        self.anime_dir, self.bumps_dir, self.working_dir = self.fixture_dirs
+        self.active_patchers = []
+        self.addCleanup(self._cleanup_mocks)
+
+        self.original_print = builtins.print
+        builtins.print = self.intercepted_print
+        self.addCleanup(self.restore_print)
+
+        import config
+        self._original_db_path = config.DATABASE_PATH
+
+        self.environment_patcher = patch.dict(
+            os.environ,
+            {
+                "DB_DIR": str(self.test_db_path.parent),
+                "DB_PATH": str(self.test_db_path),
+            },
+        )
+        self.environment_patcher.start()
+        self._environment_patch_active = True
+        self.addCleanup(self._stop_environment_patch)
+
+        importlib.reload(config)
+        from API import LogicController
+        from ComBreak import CommercialBreakerLogic
+        from API.utils.DatabaseManager import get_db_manager
+
+        self.db_manager = get_db_manager()
+        self.addCleanup(self._restore_database_manager)
+        self.db_manager.close_all_connections()
+        self.db_manager.db_path = config.DATABASE_PATH
+        self.db_manager.refresh_schema()
+
+        self._remove_test_database()
+        self.addCleanup(self._remove_test_database)
 
         # Initialize components
         self.logic = LogicController()
+        self.addCleanup(self.logic.close)
         self.commercial_breaker = CommercialBreakerLogic()
+        self._cut_thread = None
+        self.addCleanup(self._join_cut_thread)
         
         # Build configuration
         self.config = {
@@ -47,11 +120,14 @@ class TestSaraAutomatic:
             "plex_url": "http://localhost:32400",
             "plex_token": "test_token",
             "platform_url": "http://localhost:8080",
-            "platform_type": "dizquetv",
+            # CB_PLATFORM=combreakdirect exercises loop mode + the chain prompt.
+            "platform_type": os.environ.get("CB_PLATFORM", "dizquetv"),
             "anime_folder": str(self.anime_dir),
             "bumps_folder": str(self.bumps_dir),
             "working_folder": str(self.working_dir),
             "special_bumps_folder": None,
+            # ComBreakDirect requires a commercial folder at folder-config time.
+            "commercial_folder": str(Path(self.fixture_root.name) / "commercials") if os.environ.get("CB_PLATFORM") == "combreakdirect" else None,
             "low_power_mode": True,
             "fast_mode": False,
             "destructive_mode": False,
@@ -98,14 +174,7 @@ class TestSaraAutomatic:
         
         # Subscribe to error messages from ErrorManager
         self.logic.subscribe_to_error_messages(self.error_message_handler)
-        
-        # Store original print function for restoration
-        self.original_print = print
-        
-        # Override print function to intercept all print statements
-        import builtins
-        builtins.print = self.intercepted_print
-        
+
         # Create required subdirectories
         self.toonami_filtered_dir = self.working_dir / "toonami_filtered"
         self.toonami_filtered_dir.mkdir(exist_ok=True)
@@ -146,17 +215,49 @@ class TestSaraAutomatic:
             self._log_progress(f"EXTERNAL: {message}") # Differentiate external prints
     
     def restore_print(self):
-        """Restore original print function"""
-        import builtins
-        builtins.print = self.original_print
-        
-    def __del__(self):
-        """Destructor to restore print function"""
-        try:
-            self.restore_print()
-        except:
-            pass
-        
+        """Restore the original print function."""
+        if builtins.print == self.intercepted_print:
+            builtins.print = self.original_print
+
+    def _stop_environment_patch(self):
+        if getattr(self, "_environment_patch_active", False):
+            self.environment_patcher.stop()
+            self._environment_patch_active = False
+
+    def _join_cut_thread(self):
+        """Do not let a cutter thread outlive S.A.R.A. teardown."""
+        thread = getattr(self, "_cut_thread", None)
+        if thread is None or thread is threading.current_thread() or thread.ident is None:
+            return
+        thread.join(timeout=5)
+
+    def _restore_database_manager(self):
+        """Restore the environment, config module, and database singleton."""
+        self.db_manager.close_all_connections()
+        self.db_manager.db_path = self._original_db_path
+        self._stop_environment_patch()
+        import config
+        importlib.reload(config)
+
+    def _remove_test_database(self):
+        """Remove per-test database state before and after the scenario."""
+        if hasattr(self, "db_manager"):
+            self.db_manager.close_all_connections()
+        timestamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+        if self.test_db_path.exists():
+            sys.stdout.write(
+                f"[{timestamp} S.A.R.A. Transmission] Removing existing test "
+                f"database at {self.test_db_path}\n"
+            )
+            sys.stdout.flush()
+            self.test_db_path.unlink()
+        else:
+            sys.stdout.write(
+                f"[{timestamp} S.A.R.A. Transmission] No test database found at "
+                f"{self.test_db_path}, nothing to remove\n"
+            )
+            sys.stdout.flush()
+
     def status_update_handler(self, status):
         """Handle status updates from the logic controller"""
         self._log_progress(f"System status updated: {status}")
@@ -420,6 +521,26 @@ class TestSaraAutomatic:
             self.current_step_start = None
             self.current_step_name = None
     
+    def _assert_lineup_feels_like_a_channel(self, rows, label):
+        """Guard against a lineup that is minimal by the numbers but airs as
+        a few shows ping-ponging. Plays are ~30 min of air each (episode plus
+        bumps and commercials), so 6 plays is ~3 hours and 16 is ~8 hours."""
+        from ToonamiTools import MultiLineup as _ML
+        seq = _ML.played_shows(rows)
+        n = len(seq)
+        worst_3h = min(len(set(seq[i:i + 6])) for i in range(max(1, n - 5)))
+        worst_8h = min(len(set(seq[i:i + 16])) for i in range(max(1, n - 15)))
+        self.assertGreaterEqual(worst_3h, 3, f'{label}: a 3h window with only {worst_3h} shows')
+        self.assertGreaterEqual(worst_8h, 6, f'{label}: an 8h window with only {worst_8h} shows')
+        longest_ab = run = 0
+        for i in range(2, n):
+            run = run + 1 if (seq[i] == seq[i - 2] and seq[i] != seq[i - 1]) else 0
+            longest_ab = max(longest_ab, run)
+        longest_ab = longest_ab + 2 if longest_ab else 0
+        self.assertLessEqual(longest_ab, 4, f'{label}: two shows alternate for {longest_ab} plays')
+        self._log_progress(f"Lineup feel ({label}): {n} plays, worst 3h window {worst_3h} shows, "
+                           f"worst 8h window {worst_8h} shows, longest A/B alternation {longest_ab} plays")
+
     def test_full_sara_workflow(self):
         """Test the complete S.A.R.A. workflow with all files, with inlined steps for granular assertions."""
         workflow_start = time.time()
@@ -427,7 +548,7 @@ class TestSaraAutomatic:
         # Prepare test files
         self._start_timing("Test File Preparation")
         test_files = self.prepare_test_files()
-        assert len(test_files) > 0, "Should have prepared some test files"
+        self.assertTrue(len(test_files) > 0, 'Should have prepared some test files')
         
         # Create fake timestamps for cutless mode
         self.create_fake_timestamps(test_files)
@@ -446,14 +567,14 @@ class TestSaraAutomatic:
         
         self._log_progress("Calling logic.on_continue_second...")
         self.logic.on_continue_second(
-            self.config["anime_library_name"],
-            self.config["bumps_library_name"],
             self.config["plex_url"],
             self.config["plex_token"],
+            self.config["anime_library_name"],
+            self.config["bumps_library_name"],
             self.config["platform_url"],
-            self.config["platform_type"]
+            self.config["platform_type"],
         )
-        assert self.wait_for_status("Idle", "Plex/Platform Configuration", timeout=self.config["timeout"]), "Plex/Platform configuration failed or timed out."
+        self.assertTrue(self.wait_for_status('Idle', 'Plex/Platform Configuration', timeout=self.config['timeout']), 'Plex/Platform configuration failed or timed out.')
         self._log_progress("logic.on_continue_second call complete and confirmed.")
         self._end_timing()
         
@@ -469,7 +590,7 @@ class TestSaraAutomatic:
             self.config["working_folder"],
             self.config.get("commercial_folder"),
         )
-        assert self.wait_for_status("Idle", "Folder Configuration", timeout=self.config["timeout"]), "Folder configuration failed or timed out."
+        self.assertTrue(self.wait_for_status('Idle', 'Folder Configuration', timeout=self.config['timeout']), 'Folder configuration failed or timed out.')
         self._log_progress("logic.on_continue_third call complete and confirmed.")
         self._end_timing()
         
@@ -485,23 +606,53 @@ class TestSaraAutomatic:
             show_selection_event.set()
             return self.selected_shows
             
-        self.logic.prepare_content(mock_display_show_selection)
+        chain_choice_event = threading.Event()
+        self.chain_choice_preview = None
+
+        def mock_display_chain_choice(preview):
+            # Loop mode found shows the loop cannot reach: answer "play every show".
+            self._log_progress(f"mock_display_chain_choice CALLED. Unreachable: {preview['excluded_shows']}")
+            self.chain_choice_preview = preview
+            chain_choice_event.set()
+            return True
+
+        self.logic.prepare_content(mock_display_show_selection, mock_display_chain_choice)
         self._log_progress("logic.prepare_content call initiated (async).")
         
         self._log_progress("Waiting for show selection callback...")
-        assert show_selection_event.wait(timeout=self.config["timeout"]), "CRITICAL FAILURE: Show selection callback never occurred."
+        self.assertTrue(show_selection_event.wait(timeout=self.config['timeout']), 'CRITICAL FAILURE: Show selection callback never occurred.')
         self._log_progress("Show selection callback processed.")
-        assert len(self.selected_shows) > 0, "Should have selected some shows during content preparation"
+        self.assertTrue(len(self.selected_shows) > 0, 'Should have selected some shows during content preparation')
 
-        assert self.wait_for_status("Content preparation complete!", "Content Preparation", timeout=self.config["timeout"]), "Content preparation failed or timed out."
+        self.assertTrue(self.wait_for_status('Content preparation complete!', 'Content Preparation', timeout=self.config['timeout']), 'Content preparation failed or timed out.')
         self._log_progress("Content preparation complete.")
+
+        # Bump chain: ComBreakDirect defaults to loop mode. The fixture library
+        # has dead-end shows, so the prompt must have fired, and with breaks
+        # allowed the Mixed table is the fewest chains covering every bump.
+        from ToonamiTools import MultiLineup as _ML
+        if self.logic.bump_chain_mode() == 'loop':
+            self.assertTrue(chain_choice_event.is_set(), 'Loop mode with dead-end shows must prompt for broken connections')
+            self.assertEqual(self.logic.bump_chain_allow_breaks(), True)
+            preview = self.chain_choice_preview
+            self.assertTrue(preview['excluded_shows'])
+            for col in ('keep', 'play_all'):
+                self.assertLessEqual(len(preview[col]['rows']), 2 * _ML.SEAM_CONTEXT_ROWS)
+            reordered = self.db_manager.fetchall_as_dicts("SELECT rowid, * FROM multibumps_v8_data_reordered ORDER BY rowid")
+            walks = _ML.walk_lengths(reordered)
+            # One bump leads into the core and one leads out of it; with
+            # repeats allowed that is a single chain whose only broken
+            # connection is where the table replays.
+            self.assertEqual(walks, [len(reordered)], f'v8 loop mode must be one chain, got walks={walks[:5]}')
+            self._assert_lineup_feels_like_a_channel(reordered, 'multibumps_v8_data_reordered')
+            self._log_progress(f"Bump chain (loop): {len(reordered)} rows, walks={walks[:5]}, excluded={preview['excluded_shows']}")
         self._end_timing()
         
         # Step 3.5: Continue to commercial detection (Page 4 -> Page 5 transition)
         self._start_timing("Step 3.5: Post-Content Prep Transition")
         self._log_progress("Calling logic.on_continue_fourth...")
         self.logic.on_continue_fourth()
-        assert self.wait_for_status("Idle", "Post-Content Prep Transition", timeout=self.config["timeout"]), "Transition after content prep failed or timed out."
+        self.assertTrue(self.wait_for_status('Idle', 'Post-Content Prep Transition', timeout=self.config['timeout']), 'Transition after content prep failed or timed out.')
         self._log_progress("logic.on_continue_fourth call complete and confirmed.")
         self._end_timing()
 
@@ -522,10 +673,10 @@ class TestSaraAutomatic:
         self._log_progress(f"Commercial Breaker: cutless_mode is {current_cutless_mode}")
 
         if current_cutless_mode:
-            assert self.wait_for_status("Cutless lineup finalization complete!", "Cutless Lineup Finalization", timeout=self.config["timeout"]), "Cutless lineup finalization failed or timed out."
+            self.assertTrue(self.wait_for_status('Cutless lineup finalization complete!', 'Cutless Lineup Finalization', timeout=self.config['timeout']), 'Cutless lineup finalization failed or timed out.')
             self._log_progress("Cutless lineup finalization confirmed.")
 
-        assert self.wait_for_status("Cut anime preparation complete!", "Cut Anime Preparation", timeout=self.config["timeout"]), "Cut anime preparation failed or timed out."
+        self.assertTrue(self.wait_for_status('Cut anime preparation complete!', 'Cut Anime Preparation', timeout=self.config['timeout']), 'Cut anime preparation failed or timed out.')
         self._log_progress("Cut anime preparation confirmed.")
         self._end_timing()
 
@@ -534,7 +685,7 @@ class TestSaraAutomatic:
 
         # Get all lineup tables to validate
         db_path = os.environ.get("DB_PATH", getattr(self, "db_path", None))
-        assert db_path is not None, "Database path not set in environment or self.db_path"
+        self.assertTrue(db_path is not None, 'Database path not set in environment or self.db_path')
 
         with sqlite3.connect(db_path) as conn:
             cursor = conn.cursor()
@@ -560,10 +711,7 @@ class TestSaraAutomatic:
 
             count = sum(1 for (val,) in rows if pattern.search(str(val)))
             min_rows = self.config["minimum_anime_rows"]
-            assert count >= min_rows, (
-                f"Expected at least {min_rows} anime episodes in {table_name} (identified by SxxExx pattern in FULL_FILE_PATH), "
-                f"but found only {count}. This likely means your anime did not make it to the final broadcast lineup."
-            )
+            self.assertTrue(count >= min_rows, f'Expected at least {min_rows} anime episodes in {table_name} (identified by SxxExx pattern in FULL_FILE_PATH), but found only {count}. This likely means your anime did not make it to the final broadcast lineup.')
             self._log_progress(f"Database check: Found {count} anime episodes in {table_name} with SxxExx pattern in FULL_FILE_PATH.")
 
         # Check all cutless lineup tables have timestamps
@@ -582,11 +730,7 @@ class TestSaraAutomatic:
                 for (val, start, end) in cutless_rows
                 if pattern.search(str(val)) and (start is None and end is None)
             ]
-            assert not anime_cutless_issues, (
-                f"Found {len(anime_cutless_issues)} anime episode(s) in {table_name} with SxxExx pattern in FULL_FILE_PATH, "
-                f"but both startTime and endTime are NULL. Since timestamp files are generated automatically, "
-                f"each anime episode should have at least a startTime or endTime."
-            )
+            self.assertFalse(anime_cutless_issues, f'Found {len(anime_cutless_issues)} anime episode(s) in {table_name} with SxxExx pattern in FULL_FILE_PATH, but both startTime and endTime are NULL. Since timestamp files are generated automatically, each anime episode should have at least a startTime or endTime.')
             self._log_progress(
                 f"Database check: All anime episodes in {table_name} have at least a startTime or endTime."
             )
@@ -616,11 +760,7 @@ class TestSaraAutomatic:
                     if not pattern.search(str(next_path)):
                         multibump_violations.append((i, current_path, code, next_path))
             
-            assert not multibump_violations, (
-                f"Found {len(multibump_violations)} violations in {table_name} where Code column is not NULL "
-                f"but next FULL_FILE_PATH doesn't contain anime (SxxExx pattern). Examples: "
-                f"{multibump_violations[:3]}"
-            )
+            self.assertFalse(multibump_violations, f"Found {len(multibump_violations)} violations in {table_name} where Code column is not NULL but next FULL_FILE_PATH doesn't contain anime (SxxExx pattern). Examples: {multibump_violations[:3]}")
             
             # Check Intros are never not the first item in a new block id
             intro_violations = []
@@ -639,11 +779,7 @@ class TestSaraAutomatic:
                         if not pattern.search(str(next_path)) or current_block != next_block:
                             intro_violations.append((i, current_path, current_block, next_path, next_block))
             
-            assert not intro_violations, (
-                f"Found {len(intro_violations)} intro violations in {table_name}. "
-                f"Intros starting new blocks must be followed by anime with same BLOCK_ID. Examples: "
-                f"{intro_violations[:3]}"
-            )
+            self.assertFalse(intro_violations, f'Found {len(intro_violations)} intro violations in {table_name}. Intros starting new blocks must be followed by anime with same BLOCK_ID. Examples: {intro_violations[:3]}')
             
             # Check Anime always follows back
             back_violations = []
@@ -660,10 +796,7 @@ class TestSaraAutomatic:
                     if not pattern.search(str(next_path)):
                         back_violations.append((i, current_path, next_path))
             
-            assert not back_violations, (
-                f"Found {len(back_violations)} violations in {table_name} where 'Back' bumps "
-                f"are not followed by anime (SxxExx pattern). Examples: {back_violations[:3]}"
-            )
+            self.assertFalse(back_violations, f"Found {len(back_violations)} violations in {table_name} where 'Back' bumps are not followed by anime (SxxExx pattern). Examples: {back_violations[:3]}")
             
             # Check Anime is always before to ads
             to_ads_violations = []
@@ -680,10 +813,7 @@ class TestSaraAutomatic:
                     if not pattern.search(str(prev_path)):
                         to_ads_violations.append((i, prev_path, current_path))
             
-            assert not to_ads_violations, (
-                f"Found {len(to_ads_violations)} violations in {table_name} where 'To ads' bumps "
-                f"are not preceded by anime (SxxExx pattern). Examples: {to_ads_violations[:3]}"
-            )
+            self.assertFalse(to_ads_violations, f"Found {len(to_ads_violations)} violations in {table_name} where 'To ads' bumps are not preceded by anime (SxxExx pattern). Examples: {to_ads_violations[:3]}")
             
             self._log_progress(f"Database check: All bump placement rules validated successfully in {table_name}.")
 
@@ -696,10 +826,7 @@ class TestSaraAutomatic:
                 # Episode-aware validation
                 chain_violations = chain_validator.validate_table_with_episodes(chain_table)
                 if strict:
-                    assert not chain_violations, (
-                        f"Found {len(chain_violations)} chain continuity violations in {chain_table}. "
-                        f"Examples: {chain_violations[:3]}"
-                    )
+                    self.assertFalse(chain_violations, f'Found {len(chain_violations)} chain continuity violations in {chain_table}. Examples: {chain_violations[:3]}')
                 else:
                     self._log_progress(
                         f"Chain validation (non-strict): {len(chain_violations)} potential violations in {chain_table}."
@@ -719,34 +846,25 @@ class TestSaraAutomatic:
 
         # Allow configured number of critical errors
         max_allowed_critical = self.config.get("max_allowed_critical", 0)
-        assert len(critical_errors) <= max_allowed_critical, (
-            f"Found {len(critical_errors)} critical errors during workflow (max allowed: {max_allowed_critical}): "
-            f"{[e.get('message') for e in critical_errors]}"
-        )
+        self.assertTrue(len(critical_errors) <= max_allowed_critical, f"Found {len(critical_errors)} critical errors during workflow (max allowed: {max_allowed_critical}): {[e.get('message') for e in critical_errors]}")
 
         # Allow some errors but not too many
         max_allowed_errors = self.config.get("max_allowed_errors", 0)
-        assert len(error_level_errors) <= max_allowed_errors, (
-            f"Found {len(error_level_errors)} errors (max allowed: {max_allowed_errors}): "
-            f"{[e.get('message') for e in error_level_errors]}"
-        )
+        self.assertTrue(len(error_level_errors) <= max_allowed_errors, f"Found {len(error_level_errors)} errors (max allowed: {max_allowed_errors}): {[e.get('message') for e in error_level_errors]}")
 
         # Validate warning count
         warning_errors = [e for e in self.error_messages if e.get('level') == 'WARNING']
         max_allowed_warnings = self.config.get("max_allowed_warnings", 10)
-        assert len(warning_errors) <= max_allowed_warnings, (
-            f"Found {len(warning_errors)} warnings (max allowed: {max_allowed_warnings}): "
-            f"{[e.get('message') for e in warning_errors]}"
-        )
+        self.assertTrue(len(warning_errors) <= max_allowed_warnings, f"Found {len(warning_errors)} warnings (max allowed: {max_allowed_warnings}): {[e.get('message') for e in warning_errors]}")
 
         # Validate error structure if enabled
         if self.config.get("validate_error_structure", True):
             for error in self.error_messages:
-                assert 'level' in error, f"Error missing level: {error}"
-                assert 'source' in error, f"Error missing source: {error}"
-                assert 'message' in error, f"Error missing message: {error}"
-                assert 'timestamp' in error, f"Error missing timestamp: {error}"
-                assert 'operation' in error, f"Error missing operation: {error}"
+                self.assertTrue('level' in error, f'Error missing level: {error}')
+                self.assertTrue('source' in error, f'Error missing source: {error}')
+                self.assertTrue('message' in error, f'Error missing message: {error}')
+                self.assertTrue('timestamp' in error, f'Error missing timestamp: {error}')
+                self.assertTrue('operation' in error, f'Error missing operation: {error}')
 
         self._log_progress(f"Error validation complete. Counts: {self.error_counts}")
         self._log_progress(f"Total error messages captured: {len(self.error_messages)}")
@@ -800,7 +918,7 @@ class TestSaraAutomatic:
                     break
                 time.sleep(1)
 
-        assert validation_results is not None, "Validator did not produce results after workflow"
+        self.assertTrue(validation_results is not None, 'Validator did not produce results after workflow')
         summary = validation_results.get("summary", {})
         self._log_progress(f"Validator summary: {summary.get('summary_text', 'unknown')}")
         issues = validation_results.get("issues", [])
@@ -816,14 +934,8 @@ class TestSaraAutomatic:
         # surface without enforcement teeth.
         critical_validator_issues = [i for i in issues if i.get('level') == 'CRITICAL']
         error_validator_issues = [i for i in issues if i.get('level') == 'ERROR']
-        assert not critical_validator_issues, (
-            f"Validator reported {len(critical_validator_issues)} CRITICAL issue(s): "
-            f"{[i.get('message') for i in critical_validator_issues]}"
-        )
-        assert not error_validator_issues, (
-            f"Validator reported {len(error_validator_issues)} ERROR issue(s): "
-            f"{[i.get('message') for i in error_validator_issues]}"
-        )
+        self.assertFalse(critical_validator_issues, f"Validator reported {len(critical_validator_issues)} CRITICAL issue(s): {[i.get('message') for i in critical_validator_issues]}")
+        self.assertFalse(error_validator_issues, f"Validator reported {len(error_validator_issues)} ERROR issue(s): {[i.get('message') for i in error_validator_issues]}")
 
         # Clean up mocks
         self._cleanup_mocks()
@@ -875,11 +987,7 @@ class TestSaraAutomatic:
                     """)
                     duration_violations = cursor.fetchall()
 
-                    assert not duration_violations, (
-                        f"Found {len(duration_violations)} rows in {table_name} with startTime/endTime data "
-                        f"but missing duration values. Examples: {duration_violations[:3]}. "
-                        f"Any row with timing data should also have a duration value."
-                    )
+                    self.assertFalse(duration_violations, f'Found {len(duration_violations)} rows in {table_name} with startTime/endTime data but missing duration values. Examples: {duration_violations[:3]}. Any row with timing data should also have a duration value.')
 
                     # Get total count with duration data for reporting
                     cursor.execute(f"""
@@ -943,14 +1051,19 @@ class TestSaraAutomatic:
                 self.sara_print(f"Error during video processing: {e}")
                 cutting_complete.set()
         
-        cut_thread = threading.Thread(target=run_cutting)
+        cut_thread = threading.Thread(target=run_cutting, name="sara-cutter")
+        self._cut_thread = cut_thread
         cut_thread.start()
-        
-        # Wait for cutting to complete
-        if not cutting_complete.wait(timeout=self.config["timeout"]):  # Use standardized timeout
+
+        finished = cutting_complete.wait(timeout=self.config["timeout"])
+        if cut_thread is not threading.current_thread() and cut_thread.ident is not None:
+            cut_thread.join(timeout=5 if finished else self.config["timeout"])
+        if not finished:
             self.sara_print("Critical error: Video processing exceeded maximum time allocation.")
             return False
-        
+        if cut_thread.is_alive():
+            self.sara_print("Critical error: Video processing thread did not stop after completion signal.")
+            return False
         return True
     
 
@@ -1039,5 +1152,41 @@ class FakeCommercialDetector:
             
         if skipped_files:
             print(f"\nSkipped {len(skipped_files)} files due to path length issues")
-            
+
         return timestamp_files_created
+
+
+class SaraCutterTeardownTests(unittest.TestCase):
+    def test_run_commercial_breaker_joins_cutter_before_returning(self):
+        harness = TestSaraAutomatic.__new__(TestSaraAutomatic)
+        harness.config = {
+            "timeout": 5,
+            "destructive_mode": False,
+            "cutless_mode": True,
+            "working_folder": tempfile.mkdtemp(prefix="sara-cutter-"),
+        }
+        self.addCleanup(shutil.rmtree, harness.config["working_folder"], True)
+        harness._cut_thread = None
+        harness.sara_print = lambda message: None
+
+        class FakeHandler:
+            def clear_all(self):
+                return None
+
+            def add_folders(self, folders):
+                return None
+
+            def get_consolidated_paths(self):
+                return ["episode.mkv"]
+
+        class FakeBreaker:
+            def __init__(self):
+                self.input_handler = FakeHandler()
+
+            def cut_videos(self, *args, **kwargs):
+                time.sleep(0.05)
+
+        harness.commercial_breaker = FakeBreaker()
+        self.assertTrue(harness.run_commercial_breaker())
+        self.assertIsNotNone(harness._cut_thread)
+        self.assertFalse(harness._cut_thread.is_alive())

@@ -82,8 +82,8 @@ Chapter markers skip all this computational work.
 - ✅ Preserves original files completely
 - ✅ Faster processing after detection
 - ✅ Saves massive amounts of disk space
-- ❌ Requires DizqueTV 1.7+
-- ❌ Limited platform compatibility
+- ✅ DizqueTV 1.7+ (probed live) and ComBreakDirect (forced on)
+- ❌ Tunarr — it does not have the start/end timestamp fields yet
 
 ### Q: When should I use Destructive Mode?
 
@@ -101,20 +101,25 @@ Chapter markers skip all this computational work.
 
 ### Q: Can I use this with Jellyfin or Emby?
 
-**A**: Not directly. The software currently supports:
-- **Plex** (for content management and timestamp extraction)
-- **DizqueTV** (for channel creation and playback)
-- **Tunarr** (for channel creation, traditional cutting only)
+**A**: Jellyfin, yes, if you picked **ComBreakDirect**. ComBreakDirect pretends to be an HDHomeRun tuner and also serves M3U + XMLTV, so Plex DVR and Jellyfin Live TV can both tune the same tower at the same time. That is the BroadcastTower's whole job.
 
-Community contributions for other platforms are welcome!
+DizqueTV and Tunarr still talk to **Plex**, not Jellyfin. Emby has not been tested by us. If you make Emby work, tell Discord. Community contributions for other platforms are welcome.
 
 ### Q: What DizqueTV version do I need for Cutless Mode?
 
-**A**: Cutless Mode requires DizqueTV 1.7+ Traditional cutting works with any DizqueTV version.
+**A**: DizqueTV 1.7+. We probe the HTTP API for the advanced program-options accordion (`movieAdvancedOpen`). Traditional cutting works with any DizqueTV version. ComBreakDirect does not need DizqueTV at all — Cutless is the only mode it has.
 
 ### Q: Why doesn't Cutless Mode work with Tunarr?
 
 **A**: Tunarr doesn't currently support the timestamp parameters needed for virtual cutting. This feature would need to be added to Tunarr itself.
+
+### Q: Can I just watch this in a browser? I thought I built a player.
+
+**A**: You did. Absolution, not TOM, not Clydes, not the ComBreakDirect landing page on port 8083.
+
+`python3 main.py --webui` → `http://localhost:8081/watch`. That is a television. Native `<video>`, no JavaScript player. Chrome/Firefox eat fragmented MP4; Safari eats HLS; both are ffmpeg copy-remuxes of the ComBreakDirect MPEG-TS so we do not re-encode. The Guide button puts a cable-box overlay on top of the still-playing picture — Prevue hotel lobby (the one that scrolls whether you like it or not), TiVo Central (the mascot's name is TOOM), DirecTV glass, FiOS sidebar, Comcast i-Guide sliding up from the bottom. Themes for the rest of Absolution are a separate picker: TOM 1 through 5 plus a 2001 toonami.com recreation with a real hit counter.
+
+ComBreakDirect has to be running and you have to have created a channel. If the tower is down, Watch says so instead of hanging. Full writeup: [Watch.md](Watch.md).
 
 ---
 
@@ -408,6 +413,14 @@ This helps developers diagnose your issue quickly.
 ### Q: Isn't this a waste of time/effort?
 
 **A**: Yes!
+
+### Q: Why did you add a player?
+
+**A**: Because we're bored. Because we said yeah but do you know it'd be funny. Because we refuse to let this program go and we're running out of ideas.
+
+### Q: I noticed that you have Comcast and Verizon and DirecTV, but what about [insert local TV provider]?
+
+**A**: These are the only ones we've ever used. That and TiVo. And we've been to a hotel before. If you want us to add your local provider's niche box UI, join our [Discord](https://discord.gg/S7NcUdhKRD). We need reference screenshots, you need to be around to say "um, actually," and you need to be willing to give real feedback. We refuse to add anything that doesn't exactly match the period-specific box. Oh, and Pocky. Pocky would also help.
 
 ### Q: How much time did you spend on this?
 

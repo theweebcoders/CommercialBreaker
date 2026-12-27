@@ -43,13 +43,27 @@ The tools work together in a specific sequence to create your Toonami channel:
 
 ### UI Hooks
 - **TOM** (`GUI/TOM.py` Page 1): Advanced dialog → Validate, Apply & Restart, Reset to Default.
-- **Absolution** (`GUI/Absolution.py` Page 1): Bottom‑right Advanced overlay → Validate, Apply & Restart, Reset.
+- **Absolution** (`GUI/absolution/` Page 1 routes): Bottom‑right Advanced overlay → Validate, Apply & Restart, Reset.
 - **Clydes** (`CLI/clydes.py`): Startup prompt to change network; instructs re‑run after persisting.
+
+---
+## Production Runtime Utilities
+
+The production Python runtime has no third-party packages. These project-owned components provide the shared behavior used by the interfaces and processing tools:
+
+- **`API/utils/WebRuntime.py`**: Route registration and dispatch, request/session contexts, static files, JSON and redirect helpers, and threaded streaming HTTP responses for Absolution and ComBreakDirect.
+- **`API/utils/ProcessManager.py`**: Best-effort descendant-process cleanup, using `/proc`, Windows Toolhelp32 through `ctypes`, or the platform process table as appropriate.
+- **`API/utils/TextUtils.py`**: `ascii_fold` normalization for stable matching keys across accented Latin, Greek, and Cyrillic show names.
+- **`GUI/theme.py`**: Dark and light themes built directly with `tkinter` and `ttk`.
+- **TOM background behavior**: Standard Tk minimization leaves a restorable window in the taskbar on Windows/Linux or the Dock on macOS.
+- **Clydes status behavior**: A carriage-return status line writes progress directly to standard output.
+
+FFmpeg/FFprobe and curl remain external executables invoked by the media and network utilities.
 
 ---
 ## Plex Client Utilities
 
-These utilities provide Plex integration with minimal dependencies.
+These utilities provide Plex integration without third-party Python production packages.
 
 ### PlexClient
 **File**: `API/utils/PlexClient.py`
@@ -211,7 +225,7 @@ These utilities provide Plex integration with minimal dependencies.
     -   Returns a dictionary mapping show titles to a list of their corresponding episode file paths (relative to `anime_folder`).
 -   **Show Name Normalization (`normalize_and_map` method)**:
     -   Converts show names to lowercase.
-    -   Removes special characters and handles underscores using `unidecode` and regex.
+    -   Folds Unicode text with `API.utils.TextUtils.ascii_fold`, then removes special characters and handles underscores with regex.
     -   Applies custom name mappings defined in `config.show_name_mapping` to handle variations or alternative titles (e.g., "fmab" to "fullmetal alchemist brotherhood").
 -   **Comparison (`compare_shows` method)**:
     -   **Networkless Mode**: If `config.network.lower() == "networkless"`, Wikipedia validation is bypassed entirely. All shows in the video library are included without filtering, allowing use of any custom content collection.
@@ -379,54 +393,25 @@ These utilities provide Plex integration with minimal dependencies.
 **Significance**: `UncutEncoder` is vital for users wanting a Toonami experience that preserves full episodes while including thematic Toonami intros. The `uncut_encoded_data` table it produces contains a complete list of *all files (episodes and their bumps)* that will form the uncut lineup. This table is then used by `EpisodeFilter` to specifically isolate the *episode files* from this lineup, ensuring that only these actual content episodes that have associated bumps (and not the bumps) are passed to `CommercialBreaker` for processing. The `BLOCK_ID` system ensures that shows are grouped correctly with their intros. This is important as shows that do not have bumps associated with them will not be included in the final lineup.
 
 ### Multilineup
-**File**: `ToonamiTools/Multilineup.py`
+**File**: `ToonamiTools/MultiLineup.py`
 **Class**: `Multilineup`
-**Purpose**: Re-orders multi-show bump tables (e.g., `multibumps_vX_data` created by `BumpEncoder`) to create a more logical and flowing sequence of bumps. The goal is to ensure that the "Later" show of one bump becomes the "Now" or "Next" show of the subsequent bump, creating a continuous chain.
+**Purpose**: Orders multi-show bump tables (`multibumps_vX_data` from `BumpEncoder`) so that each bump picks up from the show the previous one promised. A bump is treated as a directed edge between shows: its *now* show (for "next from" bumps, the *from* show) points at the show it announces last. Ordering bumps is walking that graph, and the objective is the **fewest chains that cover every bump** — not the longest single chain. Every chain boundary is a broken connection, so fewest chains and fewest broken connections are the same number.
 
-**Key Features & Process**:
--   **Initialization**:
-    -   Takes optional `post_cut` parameter (default: `False`).
-        -   When `post_cut=False`: Operates on original `multibumps_vX_data` tables and creates `_reordered` output tables.
-        -   When `post_cut=True`: Operates on filtered `multibumps_vX_data_postcut` tables (created by `PostCutBumpFilter`) and creates `_reordered_postcut` output tables.
-    -   Connects to the SQLite database (`[config.network].db`).
-    -   Initializes `used_rows` (a set to track already processed bumps) and `recent_shows` (a list to de-prioritize recently featured shows).
--   **Bump Selection Logic**:
-    -   **Weighted Selection (`weighted_selection` method)**: Selects a bump from a given DataFrame, applying lower weights to bumps featuring shows that are in `self.recent_shows` to encourage variety.
-    -   **Unused Bumps (`unused_bumps` method)**: Retrieves bumps from a specified table that haven't been used yet (i.e., their index is not in `self.used_rows`).
-    -   **Optimal First Bump (`find_optimal_first_bump` method)**: Tries to select an ideal starting bump for a sequence. It prioritizes bumps where:
-        1.  `SHOW_NAME_1` is not another bump's `SHOW_NAME_3`, AND `SHOW_NAME_3` *is* another bump's `SHOW_NAME_1` (good starting point).
-        2.  Or, a variation involving counts of `SHOW_NAME_1` vs `SHOW_NAME_3` occurrences.
-        3.  Or, `SHOW_NAME_1` is the `SHOW_NAME_3` of multiple other bumps.
-        4.  If none of the above, it picks the first available bump.
-    -   **Next Row Selection (`get_next_row` method)**: This is the core logic for chaining bumps.
-        -   If `self.next_show_name` is set (from the previous bump's "Later" or "Next" show):
-            -   It tries to find a bump where `PLACEMENT_2` is 'next' and `SHOW_NAME_1` matches `self.next_show_name`. Among these, it prioritizes bumps whose `SHOW_NAME_3` (the "Later" show) has fewer upcoming "Now" bumps available, aiming to use up rarer continuations first.
-            -   If no such 'next' bump is found, it looks for 'next from' or 'from' bumps where `SHOW_NAME_2` matches `self.next_show_name`.
-        -   If no specific `next_show_name` is set or no suitable continuation is found, it falls back to a weighted random selection from all unused bumps.
-        -   Once a row is selected, its index is added to `self.used_rows`.
-        -   `self.next_show_name` is updated based on the selected bump's `SHOW_NAME_3` (if `PLACEMENT_2` is 'next') or `SHOW_NAME_1`.
--   **Table Reordering (`reorder_table`, `reorder_all_tables` methods)**:
-    -   `reorder_table`:
-        -   Takes a `table_name` (e.g., `multibumps_v2_data`).
-        -   Creates a new table with `_reordered` suffix (e.g., `multibumps_v2_data_reordered`).
-        -   Selects an optimal first bump using `find_optimal_first_bump`.
-        -   Writes this first bump to the new reordered table.
-        -   Enters a loop:
-            -   Gets the next bump using `get_next_row`.
-            -   Writes it to the reordered table.
-            -   Updates `self.recent_shows`.
-        -   Continues until all bumps from the original table are used.
-    -   `reorder_all_tables`: Iterates through potential table names (`multibumps_v0_data` to `multibumps_v9_data`) with appropriate suffix and calls `reorder_table` for each one that exists.
--   **Inputs**:
-    -   **Standard mode** (`post_cut=False`): Various `multibumps_vX_data` tables from the database (created by `BumpEncoder`).
-    -   **Post-cut mode** (`post_cut=True`): Various `multibumps_vX_data_postcut` tables from the database (created by `PostCutBumpFilter`).
-    -   `config.network` (for database name).
--   **Outputs**:
-    -   **Standard mode**: Creates new tables with `_reordered` suffix (e.g., `multibumps_v2_data_reordered`).
-    -   **Post-cut mode**: Creates new tables with `_reordered_postcut` suffix (e.g., `multibumps_v2_data_reordered_postcut`).
-    -   Both output types contain the bumps in a more logical sequence optimized for show transitions.
+**Vocabulary**: a **broken connection** is a show TOM promised as "later" that plays without a menu leading out of it, so the next menu does not pick up from the show that was just on. Every show is always announced; a broken connection only changes whether you know what is after it.
 
-**Significance**: `Multilineup` is crucial for creating engaging Toonami blocks where the announcements flow logically from one multi-show bump to the next. The tool runs twice in the pipeline: first before episode filtering to reorder all bumps, then again after `PostCutBumpFilter` (when using multi-show bumps) to reorder only the filtered bumps. The reordered tables it produces are used by the `ShowScheduler` (Merger) to construct the final channel lineup, ensuring that transitions between shows are smooth and make narrative sense based on the bump announcements.
+**Construction** (`_BumpGraph.cover`): every bump must be walked once. A show with more entrances than exits strands the walk, so a *break* vertex is added that any show may leave into and any show may resume from; each pass through it is one broken connection. Min-cost flow decides how many passes are needed and, in loop mode, whether repeating a bump is cheaper than breaking. The augmented graph is Eulerian, so one circuit covers it; the break vertex is a vertex like any other, so the walk also decides *where* the broken connections fall — a bump with no way back is taken when its show is due, not piled up at the end of the table. Each weakly connected piece is solved on its own, heaviest first.
+
+**Modes** (constructor `mode`, persisted as `app_data.bump_chain_mode`):
+-   **`open`** — every bump exactly once. The number of chains is forced: per connected piece, the sum over shows of (exits − entrances) where positive, or one chain if the piece is balanced (an Eulerian trail decomposition). Default for DizqueTV and Tunarr.
+-   **`loop`** — bumps may repeat. A copy of a bump costs 1 and a break costs more than any chain of copies, so breaks are minimised first and repeats second. With `allow_breaks=True` every bump plays, typically as a single chain whose only broken connection is where the table replays. With `allow_breaks=False` only the largest strongly-connected core plays, as one closed loop with zero broken connections (`postman_loop`, Chinese Postman); shows the loop cannot reach are left out and reported. Default for ComBreakDirect, whose infinite channels replay the table anyway.
+
+**Choosing the walk**: the circuit has many equally valid orders. At each step the walk prefers the show that is most *due* — seen longest ago, weighted by how many visits it is still owed (stride scheduling; never a dead-end choice, Fleury reachability is checked). Pure least-recently-seen spends the rare shows early and leaves the heavily-bumped ones for the end, which airs as a several-hour block of three shows; weighting by visits owed consumes them in proportion across the whole walk. The `CB_RUN_E2E` workflow test guards this on the fixture corpus: every 3-hour window has at least three shows, every 8-hour window at least six, and no two shows alternate for more than four plays.
+
+**Prompt data**: `preview_choice_any()` returns `None` when the loop covers every show, otherwise a small payload the interfaces render as two lineups side by side — *keep every connection* (the closed loop, plus the names of shows that will not play) and *play every show* (the fewest-chains cover, with its first broken connection marked; when that cover is a single chain, the window wraps around the replay boundary). Each column is a window of `SEAM_CONTEXT_ROWS` bumps either side of the marked row with the shows in play order underneath. `LogicController._build_multilineup` asks once per database via the `display_chain_choice` callback and stores the answer as `app_data.bump_chain_allow_breaks`, which the post-cut pass reuses.
+
+**Process** (`reorder_table`, `reorder_all_tables`): read `multibumps_vX_data` (or `_postcut` when `post_cut=True`), solve, write `multibumps_vX_data_reordered` (or `_reordered_postcut`). `reorder_all_tables` covers v0–v9. Module-level helpers (`bump_src`, `bump_dst`, `is_legal_edge`, `walk_lengths`, `seams`, `played_shows`) are shared with tests and interfaces.
+
+**Significance**: the reordered tables are consumed in stored row order by `ShowScheduler` (Merger), which preserves that order, so the walk structure the solver produces is the walk structure that airs. The tool runs twice: before episode filtering on all bumps, and after `PostCutBumpFilter` on the filtered set.
 
 ### CommercialInjectorPrep
 **File**: `ToonamiTools/CommercialInjectorPrep.py`
@@ -1349,7 +1334,7 @@ Plex's automatic matching can sometimes incorrectly merge multiple video files (
 **Modular Architecture**:
 ```
 ComBreakDirect/
-├── ComBreakDirectServer.py    # Main Flask application
+├── ComBreakDirectServer.py    # Main WebRuntime application
 ├── docks/                      # Core processing modules
 │   ├── LoadingDock.py         # Lineup processing & ad injection
 │   ├── FactoryFloor.py        # Storage & M3U8/XMLTV generation
@@ -1540,7 +1525,7 @@ ComBreakDirect/
 -   Created by `UnloadingDock.create_broadcast_tower(channel_number)`
 -   Fed by broadcast FFmpeg via `broadcast(chunk)` calls
 -   Clients connect via `UnloadingDock.connect_client()` which returns Antenna
--   Flask generator iterates Antenna: `for chunk in antenna: yield chunk`
+-   The streaming response iterates Antenna chunks: `for chunk in antenna: yield chunk`
 
 **Why This Architecture Works**:
 -   **Single Source**: Broadcast FFmpeg creates one continuous stream per channel

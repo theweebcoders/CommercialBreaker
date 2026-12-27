@@ -35,6 +35,7 @@ cutless_mode = True
 CBDIRECT_HOST = os.environ.get("CBDIRECT_HOST", "0.0.0.0")
 CBDIRECT_PORT = int(os.environ.get("CBDIRECT_PORT", "8083"))
 CBDIRECT_BASE_URL = os.environ.get("CBDIRECT_BASE_URL", f"http://127.0.0.1:{CBDIRECT_PORT}")
+# Native defaults. In Docker, set these via environment to override working-volume discovery.
 CBDIRECT_DATA_ROOT = os.environ.get("CBDIRECT_DATA_ROOT") or os.path.join(os.path.dirname(__file__), "combreak_direct_data")
 CBDIRECT_STORAGE_PATH = os.environ.get("CBDIRECT_STORAGE_PATH") or os.path.join(CBDIRECT_DATA_ROOT, "channels.json")
 
@@ -263,3 +264,16 @@ part_c = [
     "Sunny Demon", "Messenger", "Scent", "New Truth", "Pilgrimage", "Scaffold",
     "Far Thunder", "Tri Pansy", "Treasure Gem"
 ]
+
+# --- Absolution web interface (all optional) -----------------------------------
+# Real local weather for the hotel-channel guide (NWS, keyless; Open-Meteo
+# fallback). "lat,lon" — leave unset for the era-accurate fallback card.
+# ABSOLUTION_WEATHER_LATLON = "33.7490,-84.3880"
+
+# Hotel guide dining panel rows: (name, location, hours, extension) tuples.
+# ABSOLUTION_HOTEL_DINING = [
+#     ("CLYDE'S DINER", "DECK 4", "OPEN 24 HRS", "EXT 4949"),
+# ]
+
+# Override any guide skin's panel self-refresh interval (seconds).
+# ABSOLUTION_GUIDE_REFRESH = 90

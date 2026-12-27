@@ -23,27 +23,22 @@ This guide helps you resolve common issues with CommercialBreaker & Toonami Tool
 - Check version: `python3 --version`
 - Use correct Python command for your system
 
-### Missing Dependencies
+### Missing Python Modules
 **Error**: `ModuleNotFoundError: No module named 'xyz'`
 
 **Solution**:
-```bash
-pip install -r requirements.txt
-```
+- The production runtime has no third-party Python packages to install
+- Run CommercialBreaker from the repository root and use Python 3.11 or newer
+- If TOM reports a missing `tkinter` module, install a Python build or OS package that includes Tk support
+- If the missing name belongs to CommercialBreaker, update or re-clone the repository rather than installing a similarly named package from a package index
 
-### DizqueTV Python API Setup
+### DizqueTV API Connectivity
 
-If you're using Cutless Mode with DizqueTV, install the official `dizquetv` Python API before the main requirements:
+Cutless Mode talks to DizqueTV 1.7+ through its HTTP API; no DizqueTV Python package is required.
 
-```bash
-pip install -r requirements/pre_deps.txt
-pip install dizquetv
-pip install -r requirements.txt
-```
-
-**Note**:
-- This setup is for manual desktop installs
-- Docker installs already include the required dependencies
+- Confirm DizqueTV is running and its URL is correct in CommercialBreaker
+- Confirm system curl is installed and reachable on PATH
+- Test the configured DizqueTV URL from the same host or container running CommercialBreaker
 
 ---
 
@@ -392,7 +387,7 @@ CommercialBreaker includes smart connection retry logic that handles most timeou
 # Native install
 cat combreak_direct_data/channels.json | jq '.channels."<num>"._infinite_meta'
 
-# Docker
+# Docker default; check the startup log for the actual storage path
 cat /app/working/combreak_direct/channels.json | jq '.channels."<num>"._infinite_meta'
 ```
 
@@ -407,14 +402,14 @@ Look at `enabled`, `consecutive_failures`, and `last_extension_at`.
 3. **Force a re-arm** — recreate the channel via Page 6 (POST /channels overwrites the existing channel and respawns a fresh LineupExtender with `enabled=true` and zero failures).
 
 ### ComBreakDirect Server Crashes on Startup with `FileNotFoundError` in `_load_existing_breaks`
-**Problem**: `run_server.py` exits during boot with a traceback from `CommercialBreakRenderer._load_existing_breaks`, complaining about a missing `_seg_*.mkv` file. Absolution's thread fallback then takes over and writes to a different storage path, causing apparent "channel disappeared" symptoms.
+**Problem**: `run_server.py` exits during boot with a traceback from `CommercialBreakRenderer._load_existing_breaks`, complaining about a missing `_seg_*.mkv` file. Absolution can start a fallback server if the subprocess is unavailable.
 
 **Cause**: A stale temp segment file in `_pre_rendered_breaks/` got cleaned up between `listdir()` and `stat()`. Hardened in `CommercialBreakRenderer.py` to skip vanished files instead of crashing, but you can also clean up manually.
 
 **Solutions**:
 1. **Stop the container**, then `find _pre_rendered_breaks -name '*_seg_*.mkv' -delete` (or `rm -rf _pre_rendered_breaks` for a full reset — the renderer will repopulate it from the lineup).
 2. **Restart**. The subprocess will scan the (now clean) directory and start cleanly.
-3. **Check for two ComBreakDirect instances**: in Docker, `start.sh` launches `run_server.py` as a subprocess; Absolution will only spawn its own thread fallback if the subprocess port (8083) isn't responding. If you see both `python3 run_server.py` AND `python3 main.py --webui` AND the thread fallback was triggered, the subprocess died and you have a path mismatch (subprocess uses `/app/combreak_direct_data/`, thread fallback uses `/app/working/combreak_direct/`).
+3. **Check the storage path**: look for `Ready with storage:` in the logs. Both Docker launch paths use `/app/working/combreak_direct/channels.json` by default and can reuse a mounted `/app/combreak_direct_data/channels.json`. If both exist, [verify both backups](Docker-Setup.md#before-replacing-a-container) and set `CBDIRECT_STORAGE_PATH` to the selected container file before replacing anything.
 
 ---
 
@@ -446,7 +441,7 @@ Look at `enabled`, `consecutive_failures`, and `last_extension_at`.
 **Problem**: Bump files not recognized during lineup creation
 
 **Solutions**:
-1. **Follow Naming Convention**: Use exact [bump naming format](File-Naming-Conventions.md#bump-naming)
+1. **Follow Naming Convention**: Use exact [bump naming format](File-Naming-Conventions.md#bump-file-naming)
 2. **Show Name Consistency**: Ensure bump show names match episode show names
 3. **Version Numbers**: Include Toonami version in bump names
 4. **Placement Keywords**: Use correct transition keywords
@@ -571,7 +566,7 @@ When reporting issues, provide:
 3. **Regular Backups**: Save working database and configurations
 4. **Test Small**: Start with a few episodes before processing large libraries
 5. **Monitor Resources**: Ensure adequate disk space and memory
-6. **Update Regularly**: Keep software and dependencies current
+6. **Update Regularly**: Keep CommercialBreaker, Python, FFmpeg/FFprobe, and curl current
 
 ### Performance Optimization
 1. **SSD Storage**: Use fast storage for working directories

@@ -22,11 +22,13 @@ This guide provides information for developers who want to contribute to Commerc
 # Python 3.11+ required
 python --version
 
-# Install dependencies
-pip install -r requirements.txt
+# Production and tests require no third-party Python packages
+# The test suite uses Python's standard-library unittest module
 
-# For GUI development (optional)
-pip install -r requirements/graphics.txt
+# Media/network executables used by production code
+ffmpeg -version
+ffprobe -version
+curl --version
 ```
 
 ### Project Structure
@@ -42,13 +44,17 @@ CommercialBreaker/
 │       ├── DatabaseManager.py  # Thread-safe database operations
 │       ├── ErrorManager.py     # Centralized error handling and history
 │       ├── NetworkManager.py   # Network validation & config persistence
+│       ├── NetworkUtils.py     # CurlHttpClient (system curl subprocess)
+│       ├── WebRuntime.py       # Standard-library HTTP routing and streaming
+│       ├── ProcessManager.py   # Cross-platform descendant cleanup
+│       ├── TextUtils.py        # Deterministic ASCII folding
 │       ├── PlexClient.py       # Custom Plex OAuth and account client
 │       ├── PlexServer.py       # Lightweight Plex Media Server client
 │       └── PlexConnectionHelper.py # Smart connection retry logic
 ├── GUI/                    # User interfaces
 │   ├── TOM.py              # Primary Tkinter GUI
-│   ├── Absolution.py       # Web interface (REMI)
-│   └── CommercialBreaker.py # Standalone GUI for ComBreak
+│   ├── theme.py            # Project-owned tkinter/ttk themes
+│   └── absolution/         # Web interface on WebRuntime
 ├── CLI/                    # Command-line interfaces
 │   ├── clydes.py           # Interactive CLI
 │   └── CommercialBreakerCLI.py
@@ -69,9 +75,22 @@ CommercialBreaker/
 └── ExtraTools/             # Case use utilities
 ```
 
+### Absolution Watch (the in-browser TV)
+
+`GUI/absolution/` is not just the wizard. `/watch` is a television pointed at ComBreakDirect. Full product writeup: [Watch.md](Watch.md). The bits a developer will step on:
+
+- **No `.html` / `.css` / `.js` / `.svg` / `.wasm` files.** Every byte is generated from Python. `html.py` may not emit a `<script>` tag. The two sanctioned script snippets both come from `wasm.py` (wasm boop loader, Safari bfcache guard). Adding a third is a conversation, not a drive-by.
+- **Themes** (`GUI/absolution/themes/`): drop a `.py` exporting `THEME`, restart, it appears in `/theme`. Token contract is `css.py`. Do not edit core to add a theme.
+- **Guide skins** (`GUI/absolution/guide_skins/`): drop a `.py` exporting `SKIN`, restart, it appears in the Watch home picker. `render()` emits a `.gv-slot`, never a `<video>`. CSS must position *both* `body.gv-parent .gv-video` and `.gv-slot` at the same coordinates. `_retro_fx.py` is underscored so it is never discovered as a skin.
+- **Guide is two documents.** Parent (`/watch/<ch>/guide`) owns the `<video>` and never reloads it. Panel iframe (`/watch/<ch>/guide/panel`) meta-refreshes. Collapse this and every weather tick kills playback.
+- **Playback is ffmpeg copy-remux, not a JS player.** `/video/<n>.mp4` is per-viewer fMP4. `/hls/<n>/live.m3u8` is per-channel HLS for Safari. `-c copy` both. Same resolver as ComBreakDirect (`ExecutableUtils.get_executable_path`). Localhost pulls must bypass `HTTP_PROXY`.
+- **Fonts** are original CC0 assets with editable Python sources in `GUI/absolution/fonts/source/`. Both web servers serve the checked-in TTFs; build tools are development-only. See `fonts/FONTS.md`.
+
+The production Python runtime has no third-party packages. `WebRuntime` owns HTTP transport for both web servers, `ProcessManager` handles GUI descendant cleanup, `TextUtils.ascii_fold` supplies title normalization, and `GUI/theme.py` owns TOM styling. TOM background mode uses standard Tk taskbar/Dock minimization, while Clydes writes its live status line directly to standard output. FFmpeg/FFprobe and curl remain external executables invoked through `subprocess`.
+
 ## Plex Client Architecture
 
-CommercialBreaker includes a Plex client implementation that uses minimal dependencies and provides reliable connection handling through smart retry logic.
+CommercialBreaker includes a project-owned Plex client implementation with no third-party Python production packages and reliable connection handling through smart retry logic.
 
 ### Architecture Overview
 
@@ -83,7 +102,7 @@ The Plex integration consists of three main components:
 
 ### Design Rationale
 
-- **Minimal Dependencies**: Uses Python stdlib `urllib` and `CurlHttpClient`
+- **Standard-Library Python Runtime**: Uses `urllib` and the project-owned `CurlHttpClient`, which invokes system curl
 - **Focused Implementation**: Only includes features actually used by CommercialBreaker
 - **Connection Reliability**: Smart retry logic automatically tries all available URLs (local, relay, direct)
 - **Stability**: Direct control over Plex API interactions
@@ -222,19 +241,18 @@ server = helper.connect_with_server_name(server_name)
 
 ### HTTP Client Layer
 
-All HTTP operations use `CurlHttpClient` from ToonamiTools:
+All HTTP operations use `CurlHttpClient` from `API/utils/NetworkUtils.py`. It shells out to system curl. There is no `requests` package.
 
 ```python
-from ToonamiTools.CurlHttpClient import CurlHttpClient
+from API.utils.NetworkUtils import CurlHttpClient
 
-client = CurlHttpClient()
-response = client.get(url, headers=headers)
+response = CurlHttpClient.get(url, headers=headers)
 data = response.json()
 ```
 
 **Benefits:**
 - Consistent HTTP handling across the codebase
-- Uses Python stdlib for HTTP operations
+- Standard library plus a curl subprocess, no third-party Python HTTP stack
 - Built-in error handling and retry logic
 
 ### Debugging Tips
@@ -287,12 +305,12 @@ for server in servers:
     print(f"{server.name}: {'Connected' if connected else 'Failed'}")
 ```
 
-### ComBreakDirect Streaming Architecture (Alpha)
+### ComBreakDirect Streaming Architecture
 
 The ComBreakDirect stack uses **Studio → FIFO → Broadcast FFmpeg → BroadcastTower** architecture for continuous MPEG-TS streaming with multi-client support.
 
 - **ComBreakDirectServer.py**
-  - Flask entry point that wires REST endpoints.
+  - `WebRuntime` entry point that wires REST endpoints.
   - `/playlist.m3u8`, `/api/xmltv.xml` use FactoryFloor generators.
   - `/video/channel/<number>` connects an Antenna to the BroadcastTower and streams chunks.
 
@@ -318,7 +336,7 @@ The ComBreakDirect stack uses **Studio → FIFO → Broadcast FFmpeg → Broadca
 
 ### Channel Ingestion Pipeline (Loading Dock → Factory Floor → Streaming)
 
-1. **`POST /channels`** (Flask handler in `ComBreakDirectServer.py`)
+1. **`POST /channels`** (`WebRuntime` route handler in `ComBreakDirectServer.py`)
    - Validates payload, extracts metadata (`channel_number`, `flex_duration`, optional `commercial_folder`, optional `infinite` + `infinite_meta`).
    - Hands off to `LoadingDock.process_lineup`.
 2. **`LoadingDock.process_lineup`**
@@ -338,7 +356,7 @@ The ComBreakDirect stack uses **Studio → FIFO → Broadcast FFmpeg → Broadca
    - `_load_existing_breaks` hardened to skip files that vanish between `listdir()` and `stat()` (race condition with `CleanupManager`/concurrent renders that previously crashed the subprocess on boot).
 5. **Serving clients**
    - Plex/Jellyfin hit `/video/channel/{N}` which connects an Antenna to the BroadcastTower
-   - Flask generator iterates Antenna chunks and yields to client
+   - Streaming response iterates Antenna chunks and yields them to the client
    - Studio thread calculates position, starts FFmpeg, writes to FIFO
    - Broadcast FFmpeg reads FIFO, creates continuous stream, broadcasts to tower
    - BroadcastTower distributes to all Antennas simultaneously
@@ -381,7 +399,7 @@ For any channel with `_infinite_meta.enabled=True`, a `LineupExtender` (in `dock
 - **Per-extension tables**: extension chunks live at `lineup_v{N}_cont_inf_ch{ch}_ext{seq}` and `lineup_v{N}_cont_inf_ch{ch}_ext{seq}_cutless`. List them with `SELECT name FROM sqlite_master WHERE name LIKE 'lineup_v%_inf_ch%'`.
 - **FIFO Issues**: Check `/tmp/studio_ch{N}.fifo` exists when streaming, verify both studio and broadcast FFmpeg running
 - **Transition Freezing**: Ensure broadcast FFmpeg has `+genpts` flag - critical for continuous stream
-- When editing the streaming stack, rebuild/restart the Docker container so the running server picks up changes:
+- Before rebuilding the Docker container, [back up and verify your lineup and database](Docker-Setup.md#before-replacing-a-container). Then rebuild to pick up streaming stack changes:
 
 ```bash
 docker compose build
@@ -722,7 +740,7 @@ mapped_filename = show_name_mapper.apply_to_filename(filename)
 
 ### Cleaning Modes
 
-- **'standard'**: Basic normalization (unidecode, lowercase, remove special chars)
+- **'standard'**: Basic normalization (`TextUtils.ascii_fold`, lowercase, remove special chars)
 - **'matching'**: For comparison (remove all non-alphanumeric, lowercase)
 - **'display'**: For display (proper capitalization)
 
@@ -1127,17 +1145,21 @@ The test suite uses zero-byte files to simulate your media library structure, ma
 
 ### Running S.A.R.A.
 
-To run the S.A.R.A. test suite, ensure you have `pytest` installed and execute the following command in your terminal from the root of the project:
+Run the S.A.R.A. test module from the project root with the standard library:
 
 ```bash
-pytest tests/test_sara_automatic.py -v
+python -m unittest -v tests.test_sara_automatic
 ```
 
-For more detailed output with S.A.R.A.'s transmission logs:
+The end-to-end scenario in `TestSaraAutomatic` is skipped by default. It reaches DNS
+and Wikipedia for show metadata and materializes a ~70k-path fixture tree, so it stays
+out of the default gate and runs on request:
 
 ```bash
-pytest tests/test_sara_automatic.py -v -s
+CB_RUN_E2E=1 python -m unittest -v tests.test_sara_automatic.TestSaraAutomatic.test_full_sara_workflow
 ```
+
+Transmission logs print by default when it runs.
 
 ### Chain Continuity Validator
 
@@ -1151,7 +1173,7 @@ S.A.R.A. includes an optional chain continuity validator that asserts the lineup
 By default, the validator runs in non-strict mode and logs potential violations. To enforce strictly and fail the test on violations:
 
 ```bash
-STRICT_CHAIN_VALIDATION=1 pytest -q -k test_sara_automatic.py -s
+CB_RUN_E2E=1 STRICT_CHAIN_VALIDATION=1 python -m unittest -v tests.test_sara_automatic.TestSaraAutomatic.test_full_sara_workflow
 ```
 
 You can also run it ad-hoc in Python (honors `DB_PATH`):
@@ -1169,20 +1191,20 @@ PY
 
 ### Setting Up Test Data
 
-S.A.R.A. requires a `sample.txt` file that defines your simulated media library structure. This file should be placed at `tests/fixtures/sample.txt`.
+S.A.R.A. requires a `anime_fixture.txt` file that defines your simulated media library structure. This file should be placed at `tests/fixtures/anime_fixture.txt`.
 
-#### Generating sample.txt
+#### Generating anime_fixture.txt
 
-The `sample.txt` file contains a hierarchical listing of your media library structure. You can generate this from an existing media library:
+The `anime_fixture.txt` file contains a hierarchical listing of your media library structure. You can generate this from an existing media library:
 
 **On macOS/Linux:**
 ```bash
 # Navigate to your media library root
 cd /path/to/your/media/library
 # Generate the file listing
-tree -fi > sample.txt
+tree -fi > anime_fixture.txt
 # Or if tree is not installed, use find:
-find . -type f -name "*.mkv" | sort > sample.txt
+find . -type f -name "*.mkv" | sort > anime_fixture.txt
 ```
 
 **On Windows:**
@@ -1190,12 +1212,12 @@ find . -type f -name "*.mkv" | sort > sample.txt
 # PowerShell command
 Get-ChildItem -Path "C:\path\to\your\media\library" -Recurse -File -Filter "*.mkv" | 
     ForEach-Object { $_.FullName.Replace("C:\path\to\your\media\library\", ".\") } | 
-    Sort-Object | Out-File sample.txt
+    Sort-Object | Out-File anime_fixture.txt
 ```
 
 #### Sample Format
 
-Your `sample.txt` should follow this format:
+Your `anime_fixture.txt` should follow this format:
 
 ```
 .
@@ -1214,7 +1236,7 @@ The fixture system (`conftest.py`) will automatically create zero-byte files mat
 
 ### How S.A.R.A. Works
 
-1. **Setup**: Creates a temporary file structure based on `sample.txt`
+1. **Setup**: Creates a temporary file structure based on `anime_fixture.txt`
 2. **Content Preparation**: Simulates content filtering and selection
 3. **Commercial Detection**: Uses `FakeCommercialDetector` to generate realistic timestamp files
 4. **Cut List Processing**: Tests the cutless mode workflow and verifies the final database entries
@@ -1248,17 +1270,17 @@ Example:
 def test_specific_feature(self):
     self._log_progress("Testing specific feature...")
     # Your test logic here
-    assert self.wait_for_status("Expected Status", "Feature Name", timeout=30)
+    self.assertTrue(self.wait_for_status("Expected Status", "Feature Name", timeout=30))
 ```
 
 ### Troubleshooting
 
 If S.A.R.A. tests fail:
 
-1. Check that `sample.txt` exists and is properly formatted
+1. Check that `anime_fixture.txt` exists and is properly formatted
 2. Ensure you have write permissions in the test directory
 3. Verify no leftover test databases exist though they should be cleaned up automatically
-4. Run with `-s` flag to see detailed S.A.R.A. transmissions
+4. Run the focused method command above; S.A.R.A. transmissions print by default
 5. Check for filename length limitations on your OS though S.A.R.A. should skip excessively long paths by default
 
 ### Show Name Normalization
@@ -1273,7 +1295,7 @@ This produces a canonical, lowercase, punctuation-free key (e.g., “Law & Order
 ### CI/CD Integration
 
 S.A.R.A. is designed to run in CI/CD pipelines. The test suite:
-- Requires no external dependencies beyond Python packages
+- Uses only Python's standard library; no test package installation is required
 - Creates and cleans up its own test data
 - Provides clear pass/fail results clearly marked where the point of failure occurred
 

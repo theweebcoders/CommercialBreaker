@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Dict
 
 import config
-from ..utilities import resolve_storage_path
+from ..utilities.configuration import in_docker, resolve_storage_path, storage_exists
 from ToonamiTools.utils.FilenameParser import FilenameParser
 
 
@@ -437,15 +437,21 @@ class FactoryFloor:
 
     def _load_channels(self):
         """File Manager Machine - Load channels from disk."""
-        if not self.storage_path.exists():
-            return
-
         try:
+            if not storage_exists(self.storage_path):
+                return
             with self.storage_path.open('r') as f:
                 data = json.load(f)
+                if in_docker() and not isinstance(data.get('channels'), dict):
+                    raise ValueError("Expected a 'channels' object")
                 self.channels = data.get('channels', {})
             print(f"[FACTORY_FLOOR] Loaded {len(self.channels)} channels from disk")
         except Exception as e:
+            # A failed migration must not become an empty lineup that the next save overwrites.
+            if in_docker():
+                raise RuntimeError(
+                    f"Cannot load {self.storage_path}: {e}. Check permissions or restore a verified backup."
+                ) from e
             print(f"[FACTORY_FLOOR] Error loading channels: {e}")
 
     def _save_channels(self):

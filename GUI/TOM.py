@@ -1,24 +1,20 @@
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
-import sv_ttk
 from ComBreak import CommercialBreakerLogic
 from API import LogicController
 from API.utils.FlagManager import FlagManager
+from API.utils.ProcessManager import terminate_descendant_processes
+from GUI.theme import apply_theme
 import config
 import threading
 import sys
 import os
 import json
-import psutil # Added back psutil
 from datetime import datetime
 
-# System tray support for ComBreakDirect background mode
-try:
-    import pystray
-    from PIL import Image, ImageDraw
-    PYSTRAY_AVAILABLE = True
-except ImportError:
-    PYSTRAY_AVAILABLE = False
+
+def _background_location():
+    return "Dock" if sys.platform == "darwin" else "taskbar"
 
 
 class Page1(ttk.Frame):
@@ -73,6 +69,24 @@ class Page1(ttk.Frame):
             command=self.on_platform_change,
         ).pack(side="left", padx=10)
 
+        # Bump chain mode: loop (bumps repeat, no broken connections) or open
+        # (each bump once, fewest broken connections). Default follows platform.
+        self.chain_mode_var = tk.StringVar()
+        chain_frame = ttk.LabelFrame(self, text="Bump chain")
+        chain_frame.pack(pady=6, padx=20, fill="x")
+        ttk.Radiobutton(
+            chain_frame,
+            text="Loop \u2014 bumps repeat, every announcement leads into the next",
+            variable=self.chain_mode_var,
+            value="loop",
+        ).pack(anchor="w", padx=10, pady=2)
+        ttk.Radiobutton(
+            chain_frame,
+            text="Open \u2014 each bump once, as few broken connections as possible",
+            variable=self.chain_mode_var,
+            value="open",
+        ).pack(anchor="w", padx=10, pady=2)
+
         # ComBreakDirect controls (shown only when ComBreakDirect selected and not in Docker)
         self.cbd_controls_frame = ttk.Frame(self)
 
@@ -86,7 +100,7 @@ class Page1(ttk.Frame):
         self.cbd_background_var = tk.BooleanVar(value=True)  # Default to True
         self.cbd_background_checkbox = ttk.Checkbutton(
             self.cbd_controls_frame,
-            text="Run in background (minimize to system tray)",
+            text=f"Run in background (minimize to {_background_location()})",
             variable=self.cbd_background_var
         )
         self.cbd_background_checkbox.pack(pady=5)
@@ -132,6 +146,14 @@ class Page1(ttk.Frame):
         self.platform_url_entry.insert(0, value)
 
     def on_platform_change(self):
+        platform = self.platform_var.get()
+        previous = getattr(self, "_chain_mode_platform", None)
+        if platform and platform != previous:
+            # Platform switched: only re-default if the mode still matched the
+            # old platform's default (i.e. the user never chose explicitly).
+            if not previous or self.chain_mode_var.get() == self.logic.default_bump_chain_mode(previous):
+                self.chain_mode_var.set(self.logic.default_bump_chain_mode(platform))
+            self._chain_mode_platform = platform
         self._cache_current_url()
 
         platform = self.platform_var.get() or "dizquetv"
@@ -148,18 +170,14 @@ class Page1(ttk.Frame):
             # Show ComBreakDirect controls only if NOT in Docker
             if not FlagManager.docker and not self.cbd_controls_frame.winfo_manager():
                 self.cbd_controls_frame.pack(pady=15)
-                # Update info label based on platform
-                tray_location = "menu bar" if sys.platform == "darwin" else "taskbar"
-                close_method = "clicking the close button (not Cmd+Q)" if sys.platform == "darwin" else "clicking the close button"
-
-                info_text = f"ComBreakDirect needs to stay running to stream your channel. "
-                info_text += f"An icon will appear in your {tray_location} when you start the server. "
-                info_text += f"Close TOM by {close_method}."
+                location = _background_location()
+                info_text = (
+                    "ComBreakDirect needs to stay running to stream your channel. "
+                    f"Background mode minimizes TOM to the {location} instead of stopping it."
+                )
                 self.cbd_info_label.config(text=info_text)
-
-                # Update checkbox text with platform-specific language
                 self.cbd_background_checkbox.config(
-                    text=f"Run in background (adds icon to {tray_location})"
+                    text=f"Run in background (minimize to {location})"
                 )
         else:
             # Hide ComBreakDirect controls
@@ -190,25 +208,17 @@ class Page1(ttk.Frame):
             self.cbd_start_button.config(text="✓ Server Running", state="disabled")
 
             base_url = getattr(config, 'CBDIRECT_BASE_URL', 'http://127.0.0.1:8083')
-            tray_location = "menu bar" if sys.platform == "darwin" else "taskbar"
 
             if self.cbd_background_var.get():
-                message = f"ComBreakDirect server is now running at {base_url}\n\n"
-                message += f"An icon has been added to your {tray_location}. "
-                message += "When you close this window, the server will keep running in the background.\n\n"
-                if sys.platform == "darwin":
-                    message += "⚠️ Use the close button (not Cmd+Q) to keep the server running."
-                else:
-                    message += "⚠️ Use the close button (not Alt+F4) to keep the server running."
+                message = (
+                    f"ComBreakDirect server is now running at {base_url}\n\n"
+                    f"Closing TOM will minimize it to the {_background_location()} so the "
+                    "server keeps running. Restore TOM there when you need it again."
+                )
             else:
                 message = f"ComBreakDirect server is now running at {base_url}"
 
             messagebox.showinfo("ComBreakDirect Started", message)
-
-            # Create system tray icon AFTER showing the message
-            if self.cbd_background_var.get() and PYSTRAY_AVAILABLE:
-                # Use after() to create tray icon after message box is dismissed
-                self.after(100, self.controller.create_tray_icon)
         except Exception as e:
             messagebox.showerror("Error Starting ComBreakDirect", f"Failed to start server: {str(e)}")
 
@@ -219,6 +229,12 @@ class Page1(ttk.Frame):
         self.platform_var.set(saved_platform)
         if saved_platform in self.placeholder_map and saved_url:
             self.cached_urls[saved_platform] = saved_url
+
+        saved_mode = self.logic._get_data("bump_chain_mode")
+        if saved_mode not in ("open", "loop"):
+            saved_mode = self.logic.default_bump_chain_mode(saved_platform)
+        self.chain_mode_var.set(saved_mode)
+        self._chain_mode_platform = saved_platform
 
         self.on_platform_change()
 
@@ -241,8 +257,10 @@ class Page1(ttk.Frame):
             platform_url = getattr(config, 'CBDIRECT_BASE_URL', 'http://127.0.0.1:8083')
 
         self.cached_urls[platform] = platform_url
+        platform_changed = self.logic._get_data("platform_type") != platform
         self.logic._set_data("platform_type", platform)
         self.logic._set_data("platform_url", platform_url)
+        self.logic.set_bump_chain_mode(self.chain_mode_var.get(), platform, platform_changed)
         FlagManager.evaluate_platform_compatibility(platform, platform_url)
 
         self._current_platform = platform
@@ -818,7 +836,67 @@ class Page4(ttk.Frame):
                 self.process_filtered_button.pack(**self._process_button_pack)
 
     def prepare_my_shows(self):
-        self.logic.prepare_content(self.display_show_selection)
+        self.logic.prepare_content(self.display_show_selection, self.display_chain_choice)
+
+    def display_chain_choice(self, preview):
+        """Called on the worker thread. Build the dialog on the Tk thread via
+        after(), block here on an Event, return True for 'play every show'."""
+        done = threading.Event()
+        answer = {"value": False}
+
+        def build():
+            try:
+                _build()
+            except Exception as exc:
+                print(f"Bump chain dialog failed to open: {exc}")
+                done.set()
+
+        def _build():
+            win = tk.Toplevel(self.root_window)
+            win.title("Bump Chain")
+            win.transient(self.root_window)
+
+            def finish(value):
+                answer["value"] = value
+                done.set()
+                win.destroy()
+
+            win.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+
+            columns = ttk.Frame(win)
+            columns.pack(fill="both", expand=True, padx=12, pady=12)
+
+            def column(parent, title, window, button_text, value, excluded=None):
+                frame = ttk.LabelFrame(parent, text=title)
+                frame.pack(side="left", fill="both", expand=True, padx=6)
+                for i, row in enumerate(window["rows"]):
+                    is_seam = window["seam"] == i
+                    text = ("\u21b3 " if is_seam else "   ") + row["text"]
+                    ttk.Label(
+                        frame, text=text, font=("Courier", 10, "bold" if is_seam else "normal"),
+                        anchor="w",
+                    ).pack(fill="x", padx=8, pady=1)
+                ttk.Separator(frame, orient="horizontal").pack(fill="x", padx=8, pady=6)
+                ttk.Label(
+                    frame, text=" \u203a ".join(window["played"]), wraplength=360,
+                    justify="left", anchor="w",
+                ).pack(fill="x", padx=8)
+                if excluded:
+                    ttk.Label(
+                        frame, text=f"{', '.join(excluded)} won't play",
+                        foreground="#c98a00", wraplength=360, justify="left", anchor="w",
+                    ).pack(fill="x", padx=8, pady=(6, 0))
+                ttk.Button(frame, text=button_text, command=lambda: finish(value)).pack(pady=10)
+
+            column(columns, "Keep every connection", preview["keep"], "Keep every connection",
+                   False, excluded=preview["excluded_shows"])
+            column(columns, "Play every show", preview["play_all"], "Play every show", True)
+
+        self.root_window.after(0, build)
+        # Bounded like Absolution's prompt: if the window never comes up
+        # (mainloop gone, root destroyed) the pipeline continues with "keep".
+        done.wait(timeout=600)
+        return answer["value"]
 
     def display_show_selection(self, unique_show_names):
         selected_shows = []
@@ -1384,15 +1462,7 @@ class Page5(ttk.Frame):
         return True
 
     def exit_program(self):
-        main_process_pid = os.getpid()
-        main_process = psutil.Process(main_process_pid)
-
-        for child_process in main_process.children(recursive=True):
-            try:
-                child_process.terminate()
-            except Exception:
-                pass
-
+        terminate_descendant_processes()
         os._exit(0)
 
     def update_progress(self, current_or_data, total=None):
@@ -1709,12 +1779,11 @@ class Page6(ttk.Frame):
             base_url = getattr(config, 'CBDIRECT_BASE_URL', 'http://127.0.0.1:8083')
             webbrowser.open(base_url)
             dialog.destroy()
-            self.controller.minimize_to_tray()
+            self.controller.minimize_to_background()
 
-        tray_location = "menu bar" if sys.platform == "darwin" else "taskbar"
         ttk.Button(
             dialog,
-            text=f"Open Web UI & Move to {tray_location.title()}",
+            text=f"Open Web UI & Move to {_background_location()}",
             command=open_webui_and_minimize
         ).pack(pady=15)
 
@@ -1878,12 +1947,11 @@ class Page7(ttk.Frame):
             base_url = getattr(config, 'CBDIRECT_BASE_URL', 'http://127.0.0.1:8083')
             webbrowser.open(base_url)
             dialog.destroy()
-            self.controller.minimize_to_tray()
+            self.controller.minimize_to_background()
 
-        tray_location = "menu bar" if sys.platform == "darwin" else "taskbar"
         ttk.Button(
             dialog,
-            text=f"Open Web UI & Move to {tray_location.title()}",
+            text=f"Open Web UI & Move to {_background_location()}",
             command=open_webui_and_minimize
         ).pack(pady=15)
 
@@ -2299,8 +2367,6 @@ class MainApplication(tk.Tk):
         self.dark_mode = True
         self.set_theme()
 
-        # System tray state
-        self.tray_icon = None
         self.run_in_background = False
 
         container = ttk.Frame(self)
@@ -2326,16 +2392,13 @@ class MainApplication(tk.Tk):
         # Subscribe to error messages
         self.logic.subscribe_to_error_messages(self.error_display.add_error)
 
-        # Override window close handler for system tray support
+        # Keep ComBreakDirect alive when background mode minimizes TOM.
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
 
         self.show_frame("Page1")
 
     def set_theme(self):
-        if self.dark_mode:
-            sv_ttk.set_theme("dark")
-        else:
-            sv_ttk.set_theme("light")
+        apply_theme(self, "dark" if self.dark_mode else "light")
 
     def toggle_theme(self):
         self.dark_mode = not self.dark_mode
@@ -2447,77 +2510,26 @@ class MainApplication(tk.Tk):
 
         label_widget.bind("<Button-1>", on_panic_click)
 
-    def create_tray_icon(self):
-        """Create a system tray icon for ComBreakDirect background mode"""
-        if not PYSTRAY_AVAILABLE:
-            print("pystray not available, cannot create tray icon")
-            return
-
-        if self.tray_icon is not None:
-            print("Tray icon already exists")
-            return
-
-        try:
-            # Create a simple icon image (cyan square with "CB" text)
-            def create_icon_image():
-                width = 64
-                height = 64
-                image = Image.new('RGB', (width, height), color=(0, 20, 40))
-                dc = ImageDraw.Draw(image)
-                # Draw border
-                dc.rectangle([(2, 2), (width-2, height-2)], outline=(0, 255, 255), width=3)
-                # Draw "CB" text (larger, centered better)
-                dc.text((16, 18), "CB", fill=(0, 255, 255))
-                return image
-
-            # Create tray menu
-            tray_location = "Menu Bar" if sys.platform == "darwin" else "Taskbar"
-            menu = pystray.Menu(
-                pystray.MenuItem("Show TOM", self.show_window),
-                pystray.MenuItem("Open Web UI", self.open_webui),
-                pystray.MenuItem("ComBreakDirect: Running", lambda: None, enabled=False),
-                pystray.Menu.SEPARATOR,
-                pystray.MenuItem("Quit Application", self.quit_app)
-            )
-
-            self.tray_icon = pystray.Icon(
-                "ComBreakDirect",
-                create_icon_image(),
-                f"CommercialBreaker (running in {tray_location})",
-                menu
-            )
-
-            # Run tray icon in background thread
-            print(f"Starting tray icon in {tray_location}...")
-            threading.Thread(target=self.tray_icon.run, daemon=True).start()
-            print("Tray icon thread started")
-        except Exception as e:
-            print(f"Error creating tray icon: {e}")
-            import traceback
-            traceback.print_exc()
-
-    def show_window(self, icon=None, item=None):
-        """Restore the main window from system tray"""
+    def show_window(self):
+        """Restore TOM from the platform taskbar or Dock."""
         self.deiconify()
         self.lift()
         self.focus_force()
 
-    def open_webui(self, icon=None, item=None):
-        """Open ComBreakDirect Web UI in default browser"""
+    def open_webui(self):
+        """Open the ComBreakDirect Web UI in the default browser."""
         import webbrowser
         base_url = getattr(config, 'CBDIRECT_BASE_URL', 'http://127.0.0.1:8083')
         webbrowser.open(base_url)
 
-    def minimize_to_tray(self):
-        """Minimize window to system tray"""
-        self.withdraw()  # Hide window
-        if self.tray_icon is None:
-            self.create_tray_icon()
+    def minimize_to_background(self):
+        """Keep ComBreakDirect alive while minimizing TOM visibly."""
+        self.iconify()
 
-    def quit_app(self, icon=None, item=None):
-        """Quit the application completely"""
-        if self.tray_icon:
-            self.tray_icon.stop()
+    def quit_app(self):
+        """Quit the application completely and stop worker descendants."""
+        self.logic.close()
+        terminate_descendant_processes()
         self.quit()
         self.destroy()
 
@@ -2532,8 +2544,8 @@ class MainApplication(tk.Tk):
             hasattr(page1_frame, 'cbd_background_var') and
             page1_frame.cbd_background_var.get() and
             page1_frame.cbd_server_running):
-            # Minimize to tray instead of quitting
-            self.minimize_to_tray()
+            # Keep the server alive and leave a visible restore target.
+            self.minimize_to_background()
         else:
             # Normal quit
             self.quit_app()

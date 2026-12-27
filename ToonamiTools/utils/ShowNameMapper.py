@@ -6,7 +6,7 @@ duplicated across multiple ToonamiTools modules.
 """
 import re
 from typing import Dict, List, Set
-from unidecode import unidecode
+from API.utils.TextUtils import ascii_fold
 from config import show_name_mapping, show_name_mapping_2, show_name_mapping_3
 
 
@@ -39,7 +39,7 @@ class ShowNameMapper:
         Args:
             text: Text to clean
             mode: Cleaning mode:
-                  - 'standard': Basic normalization (unidecode, lowercase, remove special chars)
+                  - 'standard': Basic normalization (ASCII folding, lowercase, remove special chars)
                   - 'matching': For comparison (remove non-alphanumeric except spaces, lowercase)
                   - 'fuzzy': For fuzzy matching (remove ALL non-alphanumeric incl. spaces)
                   - 'display': For display (proper capitalization)
@@ -49,7 +49,7 @@ class ShowNameMapper:
         """
         if mode == 'standard':
             # Basic normalization (for toonamichecker)
-            normalized = unidecode(text.lower())
+            normalized = ascii_fold(text.lower())
             normalized = re.sub(r'[^\w\s]', ' ', normalized)
             normalized = re.sub(r'_', ' ', normalized)
             normalized = self._whitespace_pattern.sub(' ', normalized).strip()
@@ -58,7 +58,7 @@ class ShowNameMapper:
         elif mode == 'matching':
             # For comparison key used across DB joins and equality checks
             # 1) Normalize unicode to ASCII (e.g., Pokémon -> Pokemon)
-            normalized = unidecode(text)
+            normalized = ascii_fold(text)
             # 2) Treat common equivalences before stripping
             #    - Ampersand should behave like the word 'and' so that
             #      'Law & Order' matches 'Law and Order'
@@ -70,10 +70,10 @@ class ShowNameMapper:
             return cleaned
 
         elif mode == 'fuzzy':
-            # For fuzzy show name matching where punctuation differences shouldn't matter
-            # E.g., "Fullmetal Alchemist: Brotherhood" matches "Fullmetal Alchemist - Brotherhood"
-            # Removes ALL non-alphanumeric characters including spaces
-            return re.sub(r'[^a-z0-9]', '', text.lower())
+            # For fuzzy show name matching where punctuation differences shouldn't matter.
+            # Fold first so non-Latin titles retain stable, distinct match keys.
+            # E.g., "Fullmetal Alchemist: Brotherhood" matches "Fullmetal Alchemist - Brotherhood".
+            return re.sub(r'[^a-z0-9]', '', ascii_fold(text).lower())
             
         elif mode == 'display':
             # For display (proper capitalization)

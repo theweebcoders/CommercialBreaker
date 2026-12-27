@@ -1,8 +1,12 @@
 import os
 from pathlib import Path
 from API.FrontEndLogic import LogicController
+from ComBreakDirect.utilities import resolve_storage_path
 
 def auto_docker_folder():
+    # Fail before launching either server if two mounted lineups need a decision.
+    print(f"[DOCKER_SETUP] ComBreakDirect storage: {resolve_storage_path()}")
+
     # Fetch data from environment variables or use the Docker container paths
     anime_folder = os.getenv("ANIME_FOLDER", "/app/anime")
     bump_folder = os.getenv("BUMP_FOLDER", "/app/bump")

@@ -83,14 +83,15 @@ class InfiniteChannelExtender:
             f"{cont_config['merger_out']}_inf_ch{channel_number}_ext{seq}"
         )
 
-        # Tracks the per-show cursor across invocations via the
-        # ``last_used_episode_block`` table. ``reuse_episode_blocks=True``
+        # Tracks this channel's per-show cursor across invocations via the
+        # ``last_used_episode_block`` table (keyed by channel). ``reuse_episode_blocks=True``
         # makes the scheduler cycle back to a show's first block when it
         # exhausts the cursor, keeping generation truly unbounded.
         merger = ShowScheduler(
             reuse_episode_blocks=True,
             continue_from_last_used_episode_block=True,
             uncut=bool(cont_config.get('uncut', False)),
+            cursor_channel=channel_number,
         )
         merger.run(
             cont_config['merger_bump_list'],

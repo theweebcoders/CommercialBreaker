@@ -17,12 +17,13 @@ Think of it as your own personal TV station that broadcasts your Toonami channel
 5. **Automatic Commercial Injection**: Server-side commercial break rendering
 6. **Fast Startup**: Pre-rendered commercial breaks prevent delays
 7. **Infinite by Design**: A built-in `LineupExtender` arms a `threading.Timer` per channel that fires ahead of the last program's stop time and runs ShowScheduler+CutlessFinalizer to append a fresh chunk — wall-clock based, so the channel keeps marching forward whether anyone is streaming or not. Page 7's manual continuation flow is superseded for ComBreakDirect channels.
+8. **Watch it here**: Absolution's `/watch` page (port 8081, not 8083) is an in-browser TV pointed at this tower — native `<video>`, era themes, cable-box guide skins. The `:8083/` landing page is still the copy-paste tuner/M3U/XMLTV card for Plex and Jellyfin. Two websites. Do not confuse them. Full writeup: [Watch.md](Watch.md).
 
 ### How It Compares
 
 | Feature | External Platforms | ComBreakDirect |
 |---------|-----------------|----------------|
-| External Dependency | Required | None |
+| External Channel Platform | Required | None |
 | Cutless Support | DizqueTV 1.7+ | Native |
 | Commercial Breaks | Client-side | Server-side |
 | Setup Complexity | Multiple steps | Single server |
@@ -36,7 +37,7 @@ ComBreakDirect uses a clean "dock" architecture with three specialized processin
 
 ```
 ┌───────────────────────────────────────────────────────────────────────┐
-│                  ComBreakDirect Server (Flask)                        │
+│              ComBreakDirect Server (WebRuntime)                       │
 │                         Port 8083 (default)                           │
 │                                                                       │
 │  ┌─────────────────────────────────────────────────────────┐         │
@@ -624,8 +625,11 @@ Server status and channel information.
 ### Prerequisites
 
 - Python 3.11+
-- FFmpeg with MPEG-TS support
+- No third-party Python production packages
+- System FFmpeg with MPEG-TS support and FFprobe for media inspection
 - Cutless mode database from CommercialBreaker
+
+ComBreakDirect's routes, request handling, responses, and streaming use `API/utils/WebRuntime.py`, the project's standard-library HTTP runtime. The wider CommercialBreaker application also expects system curl for its subprocess-based HTTP client.
 
 ### Configuration
 
@@ -646,7 +650,7 @@ COMMERCIAL_FOLDER = os.environ.get("COMMERCIAL_FOLDER") or os.path.join(CBDIRECT
 #### Standalone Mode
 
 ```bash
-python3 -m ComBreakDirect.run_server
+python3 run_server.py
 ```
 
 The server will start on `http://0.0.0.0:8083` by default.
@@ -655,8 +659,12 @@ The server will start on `http://0.0.0.0:8083` by default.
 
 ComBreakDirect starts automatically with the Docker container:
 
+**Upgrading?** [Back up and verify your lineup and database](Docker-Setup.md#before-replacing-a-container) before replacing the container, even with `docker compose up`. Keep `/app/working` mounted: both Docker servers use `combreak_direct/channels.json` there by default.
+
 ```bash
 docker run -p 8081:8081 -p 8083:8083 \
+  -v "/path/to/your/Database:/data" \
+  -e DB_DIR=/data -e DB_PATH=/data/Toonami.db \
   -v "/path/to/anime:/app/anime" \
   -v "/path/to/bumps:/app/bump" \
   -v "/path/to/commercials:/app/commercials" \
@@ -1066,7 +1074,7 @@ Only terms at the very end of the title (after separators) are removed, preservi
 ### Memory Usage
 
 **Baseline**: ~50-100 MB
-- Flask server: 30-40 MB
+- Project-owned HTTP server and route runtime: 30-40 MB
 - Channel data: 10-20 MB (per channel)
 - Pre-rendered breaks cache: 20-40 MB
 
@@ -1145,7 +1153,7 @@ Only terms at the very end of the title (after separators) are removed, preservi
 
 ### Production Deployment
 
-1. **Use Docker**: Simplifies deployment and dependencies
+1. **Use Docker**: Simplifies deployment and external-tool setup
 2. **Persistent Storage**: Mount volumes for `CBDIRECT_DATA_ROOT`
 3. **Monitoring**: Set up logging and health checks
 4. **Backup**: Regularly backup `channels.json`
@@ -1183,24 +1191,23 @@ Only terms at the very end of the title (after separators) are removed, preservi
 
 ```bash
 # Clone the repository
-git clone https://github.com/yourusername/CommercialBreaker.git
+git clone https://github.com/theweebcoders/CommercialBreaker.git
 cd CommercialBreaker
 
-# Checkout ComBreakDirect branch
-git checkout ComBreakDirect
+# No production Python package install is required
+# Ensure ffmpeg, ffprobe, and curl are available on PATH or configured in config.py
+cp example-config.py config.py
 
-# Install dependencies
-pip install -r requirements.txt
-
-# Run server in development mode
-python3 -m ComBreakDirect.run_server
+# Run server from the repo root
+python3 run_server.py
 ```
 
 ### Testing
 
 ```bash
 # Run S.A.R.A. tests (includes duration manager mocking)
-pytest tests/test_sara_automatic.py -v -s
+# The end-to-end scenario needs network and is skipped unless CB_RUN_E2E=1
+python -m unittest -v tests.test_sara_automatic
 
 # Test server endpoints
 curl http://localhost:8083/status

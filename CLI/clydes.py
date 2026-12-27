@@ -30,6 +30,34 @@ def _enable_windows_ansi():
 _ansi_supported = _enable_windows_ansi()
 
 # ANSI color codes for terminal output
+
+def _choose_bump_chain_mode(app, logic, platform_type):
+    """Loop (bumps repeat, no broken connections) or open (each bump once).
+    CB_BUMP_CHAIN_MODE=open|loop skips the prompt."""
+    env = os.environ.get('CB_BUMP_CHAIN_MODE', '').strip().lower()
+    if env in ('open', 'loop'):
+        return env
+    default = logic.default_bump_chain_mode(platform_type)
+    print("Bump chain:")
+    print("1. Loop - bumps repeat, every announcement leads into the next")
+    print("2. Open - each bump once, as few broken connections as possible")
+    choice = app.safe_input(f"Enter the number of your choice (default: {'1' if default == 'loop' else '2'}): ").strip()
+    if choice == '1':
+        return 'loop'
+    if choice == '2':
+        return 'open'
+    return default
+
+
+def _render_chain_window(window, excluded=None):
+    for i, row in enumerate(window['rows']):
+        marker = '>> ' if window['seam'] == i else '   '
+        print(f"   {marker}{row['text']}")
+    print("   plays: " + " > ".join(window['played']))
+    if excluded:
+        print(f"   {', '.join(excluded)} won't play")
+
+
 class Colors:
     if _ansi_supported:
         RED = '\033[31m'
@@ -92,7 +120,8 @@ class PlexManager:
                 platform_type = 'combreakdirect'
                 platform_url = getattr(config, "CBDIRECT_BASE_URL", "http://127.0.0.1:8083")
 
-            self.logic.on_continue_first(anime_library_name, toonami_library_name, platform_url, platform_type)
+            chain_mode = _choose_bump_chain_mode(self.app, self.logic, platform_type)
+            self.logic.on_continue_first(anime_library_name, toonami_library_name, platform_url, platform_type, chain_mode)
 
         # If user chooses not to login, manually enter Plex credentials
         elif login == 'n':
@@ -155,13 +184,15 @@ class PlexManager:
             platform_type = 'combreakdirect'
             platform_url = getattr(config, "CBDIRECT_BASE_URL", "http://127.0.0.1:8083")
 
+        chain_mode = _choose_bump_chain_mode(self.app, self.logic, platform_type)
         self.logic.on_continue_second(
-            anime_library_name, 
-            toonami_library_name, 
-            plex_url, 
-            plex_token, 
-            platform_url, 
-            platform_type
+            plex_url,
+            plex_token,
+            anime_library_name,
+            toonami_library_name,
+            platform_url,
+            platform_type,
+            chain_mode,
         )
 
 class FolderManager:
@@ -204,7 +235,7 @@ class ContentPreparer:
             if self.app.safe_input(
                "Would you like to prepare your shows and bumps to be cut now? (y/n): "
             ).strip().lower() == 'y':
-                self.logic.prepare_content(self._display_show_selection)
+                self.logic.prepare_content(self._display_show_selection, self._display_chain_choice)
                 self._wait_for_content()
                 self._handle_additional_options()
         else:
@@ -229,6 +260,17 @@ class ContentPreparer:
             print("Invalid input. No shows have been excluded.")
 
         return [show for show in sorted_show_names if show not in excluded_shows]
+
+    def _display_chain_choice(self, preview):
+        print()
+        print("1. Keep every connection")
+        _render_chain_window(preview['keep'], excluded=preview['excluded_shows'])
+        print()
+        print("2. Play every show")
+        _render_chain_window(preview['play_all'])
+        print()
+        choice = self.app.safe_input("Enter 1 or 2 (default: 1): ").strip()
+        return choice == '2'
 
     def _wait_for_content(self):
         print("Preparing content. Please wait...")

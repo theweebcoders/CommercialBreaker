@@ -1,3 +1,4 @@
+import threading
 import random
 from API.utils.DatabaseManager import get_db_manager
 import re
@@ -13,15 +14,30 @@ class ShowScheduler:
     (for multi-show transitions). It can handle both cut and uncut channels.
     """
 
+    GLOBAL_CURSOR = "__global__"
+    CURSOR_TABLE = "last_used_episode_block"
+    # Cursor writes are read-merge-write over a table that replace_table_data
+    # drops and recreates. Two infinite channels extending at once would
+    # otherwise restore each other's cursor from a stale snapshot.
+    _cursor_lock = threading.Lock()
+
     def __init__(
         self,
         reuse_episode_blocks=True,
         continue_from_last_used_episode_block=False,
         apply_ns3_logic=False,
-        uncut=False
+        uncut=False,
+        cursor_channel=None,
     ):
         """
         Initialize ShowScheduler.
+
+        :param cursor_channel: Key under which this scheduler's episode cursor
+                               is stored. Each infinite ComBreakDirect channel
+                               passes its channel number so two channels never
+                               advance each other's episodes. None means the
+                               shared cursor used by the Page-7 continuation
+                               flow (stored under GLOBAL_CURSOR).
 
         :param reuse_episode_blocks: If True, once episode blocks are exhausted,
                                      they can be reused from the beginning.
@@ -53,6 +69,7 @@ class ShowScheduler:
         self._normalize_cache = {}
 
         # Configuration toggles
+        self.cursor_channel = str(cursor_channel) if cursor_channel is not None else self.GLOBAL_CURSOR
         self.reuse_episode_blocks = reuse_episode_blocks
         self.shows_with_no_more_blocks = set()
         self.continue_from_last_used_episode_block = continue_from_last_used_episode_block
@@ -753,26 +770,51 @@ class ShowScheduler:
 
         self.db_manager.replace_table_data(save_table, normalized_data)
 
+    @classmethod
+    def read_cursor_table(cls, db_manager):
+        """{channel: {show: block_id}} for every channel in the cursor table.
+        Rows written before the channel column existed belong to GLOBAL_CURSOR."""
+        if not db_manager.table_exists(cls.CURSOR_TABLE):
+            return {}
+        out = {}
+        for row in db_manager.fetchall_as_dicts(f"SELECT * FROM {cls.CURSOR_TABLE}"):
+            show = row.get("show")
+            block = row.get("last_used_block")
+            if not show or not block:
+                continue
+            channel = str(row.get("channel") or cls.GLOBAL_CURSOR)
+            out.setdefault(channel, {})[show] = block
+        return out
+
+    @classmethod
+    def write_cursor(cls, db_manager, channel, cursor):
+        """Replace one channel's cursor, leaving every other channel's rows
+        intact. replace_table_data drops the whole table, so this is a
+        read-merge-write under a process-wide lock."""
+        channel = str(channel) if channel is not None else cls.GLOBAL_CURSOR
+        with cls._cursor_lock:
+            table = cls.read_cursor_table(db_manager)
+            table[channel] = dict(cursor)
+            data = [
+                {"channel": ch, "show": show, "last_used_block": block}
+                for ch, per_show in table.items()
+                for show, block in per_show.items()
+            ]
+            db_manager.replace_table_data(cls.CURSOR_TABLE, data)
+
     def save_last_used_episode_block(self):
-        """
-        Write the dictionary of last used blocks (show -> BLOCK_ID) to the
-        last_used_episode_block table in the DB.
-        """
-        data = [
-            {"show": show, "last_used_block": block_id}
-            for show, block_id in self.last_used_episode_block.items()
-        ]
-        self.db_manager.replace_table_data("last_used_episode_block", data)
-        print("Last used episode blocks have been saved.")
+        """Persist this scheduler's cursor (show -> BLOCK_ID) under its channel."""
+        self.write_cursor(self.db_manager, self.cursor_channel, self.last_used_episode_block)
+        print(f"Last used episode blocks have been saved for channel {self.cursor_channel}.")
 
     def load_last_used_episode_block(self):
-        """
-        Load the table last_used_episode_block from the DB (if it exists) and
-        return a dict mapping show -> last used BLOCK_ID.
-        """
-        if self.db_manager.table_exists("last_used_episode_block"):
-            data = self.db_manager.fetchall_as_dicts("SELECT * FROM last_used_episode_block")
-            return {row["show"]: row["last_used_block"] for row in data}
-        else:
-            print("No existing last used episode blocks found.")
-            return {}
+        """This scheduler's cursor: show -> last used BLOCK_ID. A channel with
+        no rows yet falls back to the shared cursor so the first extension of
+        a channel seeded only globally still continues sensibly."""
+        table = self.read_cursor_table(self.db_manager)
+        if self.cursor_channel in table:
+            return dict(table[self.cursor_channel])
+        if table.get(self.GLOBAL_CURSOR):
+            return dict(table[self.GLOBAL_CURSOR])
+        print("No existing last used episode blocks found.")
+        return {}

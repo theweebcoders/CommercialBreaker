@@ -136,7 +136,7 @@ error_manager.send_info(
 ### 1. Critical Error Handling
 
 When a critical error occurs:
-1. Current operation is stopped
+1. The controller waits up to five seconds for the current operation to finish naturally
 2. Operation queue is cleared
 3. UI state is reset
 4. System returns to ready state
@@ -144,23 +144,23 @@ When a critical error occurs:
 ### 2. Operation Thread Management
 
 Long-running operations should:
-1. Check `self._should_stop` periodically
-2. Clean up resources on exit
-3. Handle exceptions properly
+1. Clean up resources on exit
+2. Handle exceptions properly
+3. Finish promptly when possible because error handling waits for natural completion and does not cancel operation threads
 
 Example:
 ```python
 def long_operation(self):
     try:
         for item in items:
-            if self._should_stop:
-                self.error_manager.send_warning(
-                    source="MyTool",
-                    operation="long_operation",
-                    message="Operation stopped by user"
-                )
-                return
-            # Process item
+            self._process_item(item)
+    except Exception as exc:
+        self.error_manager.send_error(
+            source="MyTool",
+            operation="long_operation",
+            message="Operation failed",
+            details=str(exc)
+        )
     finally:
         # Cleanup
         self._cleanup_resources()
@@ -242,11 +242,14 @@ def process_file(self, filename):
 ### 2. Network Operations
 
 ```python
+from API.utils.NetworkUtils import CurlHttpClient, HTTPError, Timeout
+
+
 def fetch_data(self, url):
     try:
-        response = requests.get(url, timeout=10)
+        response = CurlHttpClient.get(url, timeout=10)
         response.raise_for_status()
-    except requests.Timeout:
+    except Timeout:
         self.error_manager.send_error(
             source="DataFetcher",
             operation="fetch_data",
@@ -254,12 +257,12 @@ def fetch_data(self, url):
             details="Server did not respond within 10 seconds",
             suggestion="Check network connection and server status"
         )
-    except requests.HTTPError as e:
+    except HTTPError as exc:
         self.error_manager.send_error(
             source="DataFetcher",
             operation="fetch_data",
             message=f"HTTP error: {url}",
-            details=f"Server returned {e.response.status_code}",
+            details=str(exc),
             suggestion="Verify the URL and server status"
         )
 ```
@@ -308,19 +311,22 @@ def test_error_handling(self):
 
 ```python
 def test_critical_error_recovery(self):
-    # Start long operation
-    self.logic.start_operation()
-    
-    # Simulate critical error
-    self.error_manager.send_critical(
-        source="TestTool",
-        operation="test_operation",
-        message="Test critical error"
-    )
-    
-    # Verify operation was stopped
-    self.assertFalse(self.logic._current_operation_thread.is_alive())
-    self.assertTrue(self.logic._should_stop)
+    # Track an operation that finishes naturally during the bounded wait
+    operation_thread = threading.Thread(target=lambda: time.sleep(0.01))
+    self.logic._current_operation_thread = operation_thread
+    operation_thread.start()
+
+    # Handle a critical error
+    self.logic._handle_critical_error({
+        "source": "TestTool",
+        "operation": "test_operation",
+        "message": "Test critical error",
+        "level": "CRITICAL"
+    })
+
+    # Verify the naturally completed operation and UI state reset
+    self.assertFalse(operation_thread.is_alive())
+    self.assertIsNone(self.logic._current_operation_thread)
 ```
 
 ## Troubleshooting
@@ -330,7 +336,7 @@ def test_critical_error_recovery(self):
 - **Missing Error Messages**: Check if ErrorManager is properly initialized
 - **Duplicate Messages**: Check rate limiting settings
 - **UI Not Updating**: Verify subscription to error messages
-- **Thread Not Stopping**: Ensure `_should_stop` is checked periodically
+- **Thread Still Running**: The bounded wait does not cancel operation threads; inspect the operation if it does not finish naturally
 
 ### 2. Debugging Tips
 

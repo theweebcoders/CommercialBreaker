@@ -8,28 +8,55 @@ from pathlib import Path
 import config
 
 
-def resolve_data_root() -> Path:
-    # Import here to avoid circular import
+_DOCKER_ROOT = Path('/app/working/combreak_direct')
+_LEGACY_ROOT = Path('/app/combreak_direct_data')
+
+
+def in_docker() -> bool:
+    # Only main.py takes --docker. The image sets the marker for every process.
     from API.utils.FlagManager import FlagManager
 
-    if FlagManager.docker:
-        root = os.environ.get('CBDIRECT_DATA_ROOT', '/app/working/combreak_direct')
-    else:
-        root = os.environ.get('CBDIRECT_DATA_ROOT') or getattr(
-            config,
-            'CBDIRECT_DATA_ROOT',
-            Path(__file__).resolve().parents[1] / 'combreak_direct_data',
-        )
+    return FlagManager.docker or os.environ.get('CBDIRECT_DOCKER') == '1'
+
+
+def storage_exists(path: Path) -> bool:
+    # Don't mistake an inaccessible mount for a fresh installation.
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _docker_root() -> Path:
+    if storage_exists(_LEGACY_ROOT / 'channels.json'):
+        if storage_exists(_DOCKER_ROOT / 'channels.json') and not _DOCKER_ROOT.samefile(_LEGACY_ROOT):
+            raise RuntimeError(
+                f'Found channels.json in both {_DOCKER_ROOT} and {_LEGACY_ROOT}. '
+                'Back up both files and set CBDIRECT_STORAGE_PATH to the lineup to use.'
+            )
+        return _LEGACY_ROOT
+    return _DOCKER_ROOT
+
+
+def resolve_data_root() -> Path:
+    root = os.environ.get('CBDIRECT_DATA_ROOT')
+    if not root:
+        root = getattr(config, 'CBDIRECT_DATA_ROOT', None)
+        if in_docker():
+            # A mounted config.py can supply a custom path. Its stock native
+            # default next to config.py isn't an explicit choice of legacy data.
+            if not root or Path(root) == Path(config.__file__).parent / 'combreak_direct_data':
+                root = _docker_root()
+        elif not root:
+            root = Path(__file__).resolve().parents[1] / 'combreak_direct_data'
     path = Path(root)
     path.mkdir(parents=True, exist_ok=True)
     return path
 
 
 def resolve_commercial_folder() -> Path:
-    # Import here to avoid circular import
-    from API.utils.FlagManager import FlagManager
-
-    if FlagManager.docker:
+    if in_docker():
         folder = os.environ.get('COMMERCIAL_FOLDER', '/app/commercials')
     else:
         folder = os.environ.get('COMMERCIAL_FOLDER')
@@ -43,17 +70,14 @@ def resolve_commercial_folder() -> Path:
 
 
 def resolve_storage_path() -> Path:
-    # Import here to avoid circular import
-    from API.utils.FlagManager import FlagManager
-
-    if FlagManager.docker:
-        storage = os.environ.get('CBDIRECT_STORAGE_PATH', '/app/working/combreak_direct/channels.json')
-    else:
-        storage = os.environ.get('CBDIRECT_STORAGE_PATH')
-        if not storage:
-            storage = getattr(config, 'CBDIRECT_STORAGE_PATH', None)
-        if not storage:
-            storage = resolve_data_root() / 'channels.json'
-    path = Path(storage)
+    storage = os.environ.get('CBDIRECT_STORAGE_PATH')
+    if not storage:
+        storage = getattr(config, 'CBDIRECT_STORAGE_PATH', None)
+        root = getattr(config, 'CBDIRECT_DATA_ROOT', None)
+        # example-config.py derives this value at import time. Re-derive it
+        # from the actual Docker root, but keep custom filenames verbatim.
+        if in_docker() and root and storage and Path(storage) == Path(root) / 'channels.json':
+            storage = None
+    path = Path(storage) if storage else resolve_data_root() / 'channels.json'
     path.parent.mkdir(parents=True, exist_ok=True)
     return path

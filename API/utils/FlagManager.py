@@ -52,6 +52,13 @@ class FlagManager:
         if callback not in instance._cutless_callbacks:
             instance._cutless_callbacks.append(callback)
     
+    @staticmethod
+    def unregister_cutless_callback(callback):
+        """Remove a previously registered cutless-state callback."""
+        instance = FlagManager()
+        if callback in instance._cutless_callbacks:
+            instance._cutless_callbacks.remove(callback)
+
     @classmethod
     def set_cutless(cls, enabled):
         """Set the cutless flag state and notify all registered callbacks"""

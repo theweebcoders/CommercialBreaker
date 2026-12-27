@@ -35,9 +35,13 @@ Naruto - S01E01.mkv
 
 ## Important Caveats
 
-### 1. DizqueTV Version Requirement
+### 1. Platform Requirement
 
-Cutless Mode requires DizqueTV 1.7+ This version includes the timestamp support Cutless Mode depends on.
+Cutless Mode needs a player that understands start/end timestamps:
+
+- **DizqueTV 1.7+**: we probe `/templates/program-config.html` for `movieAdvancedOpen`
+- **ComBreakDirect**: native, forced on, no DizqueTV involved
+- **Tunarr**: not yet. Traditional cuts only.
 
 ### 2. Beta Status
 
@@ -93,7 +97,7 @@ CommercialBreaker has several processing mode checkboxes that interact with each
 
 **Important Checkbox Rules:**
 - When you check **Cutless Mode**, **Destructive Mode** automatically unchecks (and vice versa)
-- The Cutless Mode checkbox only appears when using DizqueTV and the `--cutless` flag
+- The Cutless Mode checkbox appears when you launched with `--cutless` (or `CUTLESS=true`) *and* the platform can do it. Tunarr hides it / forces it off. ComBreakDirect forces it on. DizqueTV keeps it if the 1.7+ probe succeeds.
 
 #### For TOM (GUI)
 1. Launch with cutless flag:
@@ -119,22 +123,28 @@ CommercialBreaker has several processing mode checkboxes that interact with each
 
 #### For Docker
 
-1. Ensure you have DizqueTV 1.7+ running
-2. Start CommercialBreaker normally as cutless is enabled by default
+`CUTLESS=true` is already in the image. If you are using DizqueTV, that box still needs to be 1.7+ and reachable from the container. If you are using ComBreakDirect, you do not need DizqueTV at all — publish 8083 and you are the tuner.
+
+**Upgrading?** [Back up and verify your lineup and database](Docker-Setup.md#before-replacing-a-container) before replacing the container, even with `docker compose up`. Keep `/app/working` mounted: both Docker servers use `combreak_direct/channels.json` there by default.
 
 ```bash
-docker run -p 8081:8081 \
+docker run -p 8081:8081 -p 8083:8083 \
+  -v "/path/to/your/Database:/data" \
+  -e DB_DIR=/data -e DB_PATH=/data/Toonami.db \
   -v "/path/to/your/Anime:/app/anime" \
   -v "/path/to/your/Bumps:/app/bump" \
   -v "/path/to/your/SpecialBumps:/app/special_bump" \
   -v "/path/to/your/Working:/app/working" \
+  -v "/path/to/your/Commercials:/app/commercials" \
   --name commercialbreaker \
   tim000x3/commercial-breaker:latest
 ```
 
+`CUTLESS=true` is already in the image. Port 8083 is ComBreakDirect.
+
 #### Unraid Installation
 
-Same as Docker, just ensure you have DizqueTV 1.7+ running in Unraid. Use the Unraid Community App Store to install CommercialBreaker, and it will automatically enable Cutless Mode.
+Same as Docker. Community App Store install enables Cutless by default. Pair it with DizqueTV 1.7+ *or* just use ComBreakDirect from the same container (port 8083) and skip DizqueTV entirely. Tunarr still means traditional cuts.
 
 ## Usage Workflow
 
@@ -257,4 +267,4 @@ Give it a try - we think you'll agree it's the future of commercial injection!
 
 ---
 
-*Note: Always use `--cutless` flag when launching CommercialBreaker to enable this feature.*
+*Note: Launch with `--cutless` (native) or `CUTLESS=true` (Docker, already set in the image). ComBreakDirect forces it on either way. Tunarr forces it off.*

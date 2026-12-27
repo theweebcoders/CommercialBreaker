@@ -29,19 +29,24 @@ iwr -Uri "https://raw.githubusercontent.com/theweebcoders/CommercialBreaker/main
 ```
 ## Docker Installation
 
-For users who prefer containerized deployment:
+**Upgrading?** [Back up and verify your lineup and database](Docker-Setup.md#before-replacing-a-container) before replacing the container, even with `docker compose up`. Keep `/app/working` mounted: both Docker servers use `combreak_direct/channels.json` there by default.
 
 ### Option 1: Pre-built Image
 
 ```bash
-docker run -p 8081:8081 \
+docker run -p 8081:8081 -p 8083:8083 \
+  -v "/path/to/your/Database:/data" \
+  -e DB_DIR=/data -e DB_PATH=/data/Toonami.db \
   -v "/path/to/your/Anime:/app/anime" \
   -v "/path/to/your/Bumps:/app/bump" \
   -v "/path/to/your/SpecialBumps:/app/special_bump" \
   -v "/path/to/your/Working:/app/working" \
+  -v "/path/to/your/Commercials:/app/commercials" \
   --name commercialbreaker \
   tim000x3/commercial-breaker:latest
 ```
+
+Port 8081 is Absolution. Port 8083 is ComBreakDirect. Publish both if you want the tuner.
 
 ### Option 2: Unraid Community App Store
 
@@ -55,7 +60,7 @@ docker run -p 8081:8081 \
 
 ### Option 3: Build Locally
 
-1. Set up environment variables in `.env` file (see `example.env`)
+1. Edit `.env` next to `docker-compose.yml`. Replace the five placeholder paths with your host directories and add `DB_FOLDER_PATH` if needed. Remove a variable to use its default under `./data/`. There is no `example.env` in the repo; see the [Configuration Reference](Configuration-Reference.md).
 2. Run:
 ```bash
 docker compose up -d
@@ -75,7 +80,7 @@ Before installing, ensure you have the following:
 - **Active internet connection** (for IMDB/Wikipedia lookups)
 - **FFmpeg, FFprobe, and FFplay** (see installation options below)
 
-**Note**: The application has minimal external dependencies. Most functionality uses Python standard library with only a few required packages (remi, flask, psutil, sv_ttk). Plex integration uses a lightweight implementation with smart connection retry logic.
+**Note**: There are no third-party Python production packages to install. The application runtime, web servers, process cleanup, text normalization, desktop theming, and terminal status display use the Python standard library. FFmpeg/FFprobe and curl are still external executables; Plex integration uses the project-owned client with smart connection retry logic.
 
 ### Installing Prerequisites
 
@@ -106,11 +111,9 @@ git clone https://github.com/theweebcoders/CommercialBreaker.git
 cd CommercialBreaker
 ```
 
-### 2. Install Python Dependencies
+### 2. Verify the Runtime Tools
 
-```bash
-pip install -r requirements.txt
-```
+No production Python package installation step is required. Confirm that `python3`, `ffmpeg`, `ffprobe`, and `curl` are available from your terminal, or configure the FFmpeg tool paths in `config.py`.
 
 ### 3. Create Configuration File
 
@@ -159,7 +162,7 @@ cp example-config.py config.py
 Ensure your files follow the [naming conventions](File-Naming-Conventions.md):
 
 **Episodes**: `Show Name - S01E01 - Episode Title.mkv`
-**Bumps**: Follow the specific [bump naming guide](File-Naming-Conventions.md#bump-naming)
+**Bumps**: Follow the specific [bump naming guide](File-Naming-Conventions.md#bump-file-naming)
 
 ## Interface Options
 
@@ -194,18 +197,14 @@ python3 main.py --clydes
 - Try `python` instead of `python3` on Windows
 
 **Permission errors**
-- On Unix systems, you may need to use `pip3` instead of `pip`
-- Consider using a virtual environment:
-```bash
-python3 -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-pip install -r requirements.txt
-```
+- Ensure the repository, configuration file, working folder, and media paths are readable and writable by the account running CommercialBreaker
+- A virtual environment is optional because the production runtime does not install third-party Python packages
 
 **Module not found errors**
-- Ensure all dependencies are installed: `pip install -r requirements.txt`
-- Check that you're using the correct Python version
-- The dependency list is very small. If you encounter import errors, they're likely limited to a few core packages: remi, flask, psutil, and sv_ttk.
+- Run the application from the repository root so project modules are on Python's import path
+- Check that you're using Python 3.11 or newer
+- Confirm that your Python installation includes `tkinter` if you are launching TOM
+- If the missing item is `ffmpeg`, `ffprobe`, or `curl`, install the corresponding system executable or correct its configured path; these are not Python modules
 
 ### Getting Help
 

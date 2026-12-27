@@ -4,7 +4,6 @@ import re
 import socket
 from typing import Callable, Optional
 
-from unidecode import unidecode
 from .utils import show_name_mapper
 from .utils.DirectoryScanner import fast_video_scan
 from .utils.FilenameParser import FilenameParser

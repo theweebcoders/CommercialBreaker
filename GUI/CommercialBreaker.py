@@ -10,6 +10,7 @@ def main():
     except Exception as ex:
         print(f'Error showing icon: {ex!r}')
     app = CommercialBreakerGUI(root)
+    root.protocol("WM_DELETE_WINDOW", app.exit_program)
     root.mainloop()
 
 if __name__ == "__main__":
